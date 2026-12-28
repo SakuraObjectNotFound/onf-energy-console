@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 object not found
+# SPDX-License-Identifier: MIT
+
+version = 1
+
+# Keep structured data, binary assets and released migrations byte-compatible.
+[[annotations]]
+path = [
+    "package-lock.json",
+    "package.json",
+    "tsconfig.json",
+]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 object not found"
+SPDX-License-Identifier = "MIT"

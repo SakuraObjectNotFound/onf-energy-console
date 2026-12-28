@@ -1,0 +1,11 @@
+<!--
+  SPDX-FileCopyrightText: 2026 object not found
+  SPDX-License-Identifier: MIT
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="onf-title">
+  <title id="onf-title">ONF Energy</title>
+  <rect width="128" height="128" rx="29" fill="#063F42"/>
+  <path fill="#F2FFF9" d="M67 16.1A48 48 0 1 0 112 64H98A34 34 0 1 1 63 30Z"/>
+  <path fill="#6bf3cd" d="M40 82L51 44H63L72 63L82 29H97L81 84H69L59 64L54 82Z"/>
+  <path fill="#FFCC55" d="M76 16H116L108 30H72ZM78.5 41H105L97 55H74.5Z"/>
+</svg>
