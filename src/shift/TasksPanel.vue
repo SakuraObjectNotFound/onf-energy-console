@@ -4,7 +4,7 @@
 import {computed,nextTick,onMounted,onBeforeUnmount,ref,watch} from 'vue'
 import {CalendarClock,Mail,Plus,ChevronLeft,X,Inbox,Bell,Clock3} from 'lucide-vue-next'
 import {channel} from './notifications'
-import {people,labels,cycles,names,parts,week,suggest,sensitive,estimate,planProblem,nextTime,wall,period,ranges,mask,type Person} from './planner'
+import {people,labels,cycles,names,parts,week,inquiry,scheduleLookup,dateChoices,acknowledgement,untilDue,splitPlans,suggest,sensitive,estimate,planProblem,nextTime,wall,period,ranges,mask,type Person} from './planner'
 import type {Rule,Notice,Feed,Config} from './planner'
 import type {Site} from './analysis'
 const props=defineProps<{site:Site;baseDay?:string;profile:Person;locked:boolean;online:boolean}>()
@@ -15,6 +15,7 @@ const feed=ref<Feed>(),draft=ref<Config>(suggest()),old=ref<Rule>()
 const addr=ref(''),problem=ref(''),tip=ref(''),busy=ref(false),allow=ref(false)
 const confirm=ref<{op:string;text:string;id:string}>()
 const inbox=computed(()=>feed.value?.items||[]),rules=computed(()=>feed.value?.list||[])
+const excludedLabels=computed(()=>(Object.keys(parts) as Config['topics']).filter(t=>!draft.value.topics.includes(t)).map(t=>parts[t]).join('、'))
 const unread=computed(()=>inbox.value.filter(i=>i.unread).length)
 const canChange=computed(()=>!!feed.value&&props.online&&!props.locked&&!busy.value&&!stale.value)
 const external=computed(()=>draft.value.channel!=='app')
@@ -22,7 +23,7 @@ const previous=computed(()=>old.value?.ready&&old.value.channel===draft.value.ch
 const taskUrl='/reminders/'+props.site.id
 const headers={'X-ONF-Energy':'1','X-ONF-Profile':props.profile}
 const conflict=ref<Rule>(),verification=ref('')
-const fields={atDate:'执行日期',extraTimes:'其他时刻',moreDays:'其他星期',endMonth:'月末',span:'统计周期',title:'任务名称',note:'附言',time:'执行时间',topics:'汇总项',recipient:'接收范围',channel:'提醒方式',freq:'周期',kind:'任务类型',weekday:'星期',monthday:'日期',basis:'数据范围'}
+const fields={startDate:'开始日期',stopDate:'结束日期',atDate:'执行日期',extraTimes:'其他时刻',moreDays:'其他星期',endMonth:'月末',span:'统计周期',title:'任务名称',note:'附言',time:'执行时间',topics:'汇总项',recipient:'接收范围',channel:'提醒方式',freq:'周期',kind:'任务类型',weekday:'星期',monthday:'日期',basis:'数据范围'}
 const keys=Object.keys(fields) as (keyof Config)[]
 function fieldValue(r:Rule|Config,k:keyof Config){
  if(k==='span')return ranges[r.span||'auto']
@@ -56,25 +57,36 @@ async function copyDraft(){
 const stale=ref(false)
 const notices=channel(props.profile,props.site.id)
 const notify=ref(notices.enabled())
-const preview=ref<string[]>([]),reportDates=ref(''),countSeven=ref(0)
+const calendar=ref<string[]>([]),preview=ref<string[]>([]),reportDates=ref(''),countSeven=ref(0)
 const edits=ref(''),matched=ref<Rule[]>([])
 let poll=0,seq=0,removed=false
 let initial='',revision=-1
 const clock=(ms:number)=>new Date(ms).toLocaleString('zh-CN',{timeZone:props.site.zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false})
+function runWindow(r:Config){
+ return r.freq==='once'?'':(r.startDate?' · 从 '+r.startDate:'')+(r.stopDate?' 至 '+r.stopDate+'（含）':' · 持续执行')
+}
+function previewScope(r:Rule){
+ if(r.kind!=='summary')return '只写入我的收件箱。'
+ const range=(at:number)=>{
+  const p=period({...r,zone:props.site.zone},at,props.baseDay||wall(at,props.site.zone).slice(0,10))
+  return p.start+(p.start===p.end?'':' 至 '+p.end)
+ }
+ return '按现在试算 '+range(Date.now())+'。'+(r.next?'下次正式统计 '+range(r.next)+'，未结束的日期可能缺数据。':'')+'仅本人可见。'
+}
 const schedule=(r:Config)=>cycles[r.freq]+(r.freq==='once'?' '+r.atDate:r.freq==='weekly'?[r.weekday,...r.moreDays||[]].sort().map(i=>week[i-1]).join('、'):r.freq==='monthly'?(r.endMonth?'最后一天':r.monthday+' 日'):'')+' '+[r.time,...r.extraTimes||[]].sort().join('、')
 const daysChosen=computed({
  get:()=>[draft.value.weekday,...draft.value.moreDays||[]].filter(Boolean),
  set:(v:number[])=>{const list=v.slice().sort();draft.value.weekday=list.shift()||0;draft.value.moreDays=list}
 })
 const logNames:Record<string,string>={add:'新建',edit:'修改',toggle:'切换启停',remove:'删除',restore:'恢复'}
-function defaults(r:Rule):Rule{return {atDate:'',moreDays:[],extraTimes:[],span:'auto',endMonth:false,...(r as Partial<Rule>)} as Rule}
+function defaults(r:Rule):Rule{return {startDate:'',stopDate:'',atDate:'',moreDays:[],extraTimes:[],span:'auto',endMonth:false,...(r as Partial<Rule>)} as Rule}
 const copy=()=>JSON.stringify([draft.value,addr.value,allow.value])
 const changed=()=>['form','review'].includes(tab.value)&&initial!==copy()
 function apply(data:Feed){
  data.list=data.list.map(defaults)
  feed.value=data
  emit('unread',unread.value)
- emit('schedule',data.list.filter(r=>r.enabled).sort((a,b)=>a.next-b.next).map(r=>({title:r.title,next:r.next})))
+ emit('schedule',data.list.filter(r=>r.enabled&&!r.muted&&r.recipient!==undefined&&(r.recipient===props.profile||r.recipient==='all')).sort((a,b)=>a.next-b.next).map(r=>({title:r.title,next:r.next})))
  try{
   notices.deliver(data.items.filter(n=>!n.manual),()=>{if(!removed&&!box.value?.open)void open('收件箱')})
  }catch{notify.value=false;notices.toggle(false);tip.value='当前环境仅支持应用内提醒。'}
@@ -139,16 +151,19 @@ async function open(q=''){
  if(!box.value)return
  tip.value='';problem.value='';confirm.value=undefined;matched.value=[];edits.value=''
  proposals.value=[]
- const inquiry=/我的提醒|今天的提醒|收件箱|收到|提醒记录|未读|提醒有(什么|哪些|几)|有哪些提醒|查看提醒|查提醒|提醒列表|有没有提醒/.test(q)
- tab.value=inquiry?'inbox':'list'
+ const lookup=scheduleLookup(q),viewing=!lookup&&inquiry(q)
+ tab.value=viewing?'inbox':'list'
  if(!box.value.open)box.value.showModal()
  top()
  await sync()
  if(!box.value?.open||!canChange.value)return
- if(inquiry)return
+ if(viewing||lookup)return
  const problemText=planProblem(q)
  if(problemText){
+  proposals.value=splitPlans(q)
   if(!/改|调整|编辑|移除|删除/.test(q)){
+   const singles=dateChoices(q,props.site.zone)
+   if(singles.length){proposals.value=singles;tip.value='这些是单次候选日期，请核对起始周、节假日和调休。'}
    const month=q.match(/每月\s*(\d{1,2})[号日](?:和|、|及)(月底|月末|最后一天|\d{1,2}[号日])/)
    if(month)proposals.value=['每月'+month[1]+'日',month[2].startsWith('月')?'每月最后一天':'每月'+month[2]].map(s=>q.replace(month[0],s))
    const channels=q.match(/(邮件|邮箱|微信|QQ)(?:和|、|及)(邮件|邮箱|微信|QQ)/i)
@@ -179,7 +194,7 @@ async function open(q=''){
   return invalid('请选择要调整的原任务。')
  }
  if(q&&!/取消|暂停|删除|不要|别发|查看任务|收件箱|收到|提醒记录|清空|关闭|停止|有哪些|列表|管理/.test(q)){
-  if(/每天|每日|每早|每晚|每周|每星期|每月|[日周月]报|工作日|新建|创建|添加|设置|提醒|明天|后天/.test(q)){
+  if(/每天|每日|每早|每晚|每个?周|每个?星期|每个?月|[日周月]报|工作日|新建|创建|添加|设置|提醒|明天|后天/.test(q)){
    edit(q);tip.value='已起草，核对周期、时间和内容后再保存。'
   }
  }
@@ -188,14 +203,14 @@ defineExpose({open,editing:()=>!!box.value?.open||busy.value})
 function takeProposal(q:string){
  if(planProblem(q))return invalid(planProblem(q))
  edit(q)
- draft.value.title=(draft.value.title+' · '+(draft.value.freq==='monthly'?(draft.value.endMonth?'月末':draft.value.monthday+'日'):labels[draft.value.channel])).slice(0,40)
+ draft.value.title=(draft.value.title+' · '+(draft.value.freq==='once'?draft.value.atDate:draft.value.freq==='monthly'?(draft.value.endMonth?'月末':draft.value.monthday+'日'):people[draft.value.recipient]+' · '+labels[draft.value.channel])).slice(0,40)
  proposals.value=proposals.value.filter(item=>item!==q)
  tip.value='仅核对当前这一份，其他草案可在任务列表单独选择。'
 }
 function invalid(message:string){problem.value=message;top()}
 function cycleChanged(){
  const f=draft.value
- if(f.freq==='once'){f.extraTimes=[];f.endMonth=false}
+ if(f.freq==='once'){f.extraTimes=[];f.endMonth=false;f.startDate='';f.stopDate=''}
  if(f.freq!=='weekly'){f.weekday=1;f.moreDays=[]}
  if(Object.values(names).some(n=>f.title==='值班'+n))f.title=f.freq==='once'?'值班汇总':'值班'+names[f.freq]
 }
@@ -204,6 +219,7 @@ function review(){
  const f=draft.value
  if(!canChange.value)return
  if(conflict.value)return invalid('请先确认冲突字段。')
+ if(f.startDate&&f.stopDate&&f.startDate>f.stopDate)return invalid('结束日期不能早于开始日期。')
  if(f.freq==='weekly'&&!daysChosen.value.length)return invalid('至少选择一个星期。')
  if(f.freq==='once'&&(!f.atDate||f.extraTimes.length))return invalid('一次性任务请指定日期和一个时刻。')
  if(new Set([f.time,...f.extraTimes]).size!==1+f.extraTimes.length||f.extraTimes.some(t=>!t))return invalid('每个时刻需完整且不重复。')
@@ -222,10 +238,10 @@ function review(){
   const p=period(plan,due,props.baseDay||wall(start,plan.zone).slice(0,10))
   reportDates.value=p.start+(p.start===p.end?'':' 至 '+p.end)
  }
- preview.value=[];countSeven.value=0
+ preview.value=[];countSeven.value=0;calendar.value=[]
  for(let n=0;n<100&&due;n++){
   if(preview.value.length<3)preview.value.push(wall(due,plan.zone))
-  if(due<=start+604800000)countSeven.value++
+  if(due<=start+604800000){countSeven.value++;calendar.value.push(wall(due,plan.zone).slice(5))}
   else if(preview.value.length===3)break
   due=nextTime(plan,due)
  }
@@ -277,7 +293,7 @@ async function permission(){
   tip.value=notify.value?'当前页面打开期间将尝试显示浏览器通知。':'浏览器通知未开启，仍可查看应用内提醒。'
  }catch{tip.value='浏览器通知不可用，仍可查看应用内提醒。'}
 }
-function wipe(n:Notice){request('clear',n.id,'从当前身份的收件箱移除「'+n.title+'」的这条提醒？删除后无法恢复。')}
+function wipe(n:Notice){request('clear',n.id,'移除 '+clock(n.at)+' · '+acknowledgement(n)+'「'+n.title+'」的这条提醒？删除后无法恢复。')}
 </script>
 <template>
 <dialog class="planner" ref="box" aria-labelledby="plan-heading" @cancel.prevent="cancel">
@@ -326,8 +342,8 @@ function wipe(n:Notice){request('clear',n.id,'从当前身份的收件箱移除�
    <p>按电站时间执行。服务需保持运行，错过多次只补最近一次。每站最多 20 个任务。</p>
    <section v-for="r in rules" :key="r.id">
     <div class="row between"><b>{{r.title}}</b><small class="tag">{{r.running?'执行中':r.enabled?'已开启':r.done?'已结束':'已暂停'}}</small></div>
-    <div>{{people[r.recipient||'all']}} · {{schedule(r)}} · {{r.kind==='summary'?(r.basis==='demo'?'回放汇总':'完整周期汇总'):'自定义提醒'}}</div>
-    <small>创建人 {{people[r.owner as Person]}} {{r.muted?' · 已停止个人接收':''}}</small>
+    <div>{{people[r.recipient||'all']}} · {{schedule(r)}}{{runWindow(r)}} · {{r.kind==='summary'?(r.basis==='demo'?'回放汇总':'完整周期汇总'):'自定义提醒'}}</div>
+    <small>创建人 {{people[r.owner as Person]}} {{r.muted?' · 仅查看，已停止个人接收':r.recipient===profile||r.recipient==='all'?' · 我将收到':' · 仅管理'}}</small>
     <button v-if="r.recipient==='all'" :disabled="!canChange" @click="request('mute',r.id,'仅改变我的接收偏好，不影响团队任务。')">{{r.muted?'恢复个人接收':'我不再接收'}}</button>
     <p v-if="r.next">下次 {{clock(r.next)}}{{r.last?' · 上次执行 '+clock(r.last):''}}</p>
     <p v-if="r.channel!=='app'">{{labels[r.channel]}} {{r.hint}} · {{!r.ready?'需重新绑定，仅应用内':r.allow&&feed?.linked?'允许转交网关':'未开启外发，仅应用内'}}</p>
@@ -338,7 +354,7 @@ function wipe(n:Notice){request('clear',n.id,'从当前身份的收件箱移除�
      <button v-if="r.ready||r.hint" @click="request('revoke',r.id,'移除账号并停止对外提醒？应用内提醒继续。')" :disabled="!canChange">解除绑定</button>
     </div>
     <div class="row" v-if="r.editable">
-     <button :disabled="!canChange||r.running||!r.enabled" @click="request('run',r.id,'预览「'+r.title+'」？只写入我的收件箱。')">试跑</button>
+     <button :disabled="!canChange||r.running||!r.enabled" @click="request('run',r.id,'预览「'+r.title+'」？'+previewScope(r))">试跑</button>
       <button v-if="r.recipient!==profile" :disabled="!canChange||r.running||!r.enabled" @click="request('sample',r.id,'将测试内容发送给'+people[r.recipient]+'？仅应用内可见。')">发测试给{{people[r.recipient]}}</button>
      <button :disabled="!canChange||r.running" @click="edit('',r)">编辑</button>
      <button v-if="!r.done" :disabled="!canChange||r.running" @click="request('toggle',r.id,(r.enabled?'暂停':'恢复')+'「'+r.title+'」？'+(r.enabled?'暂停后将不再执行。':'从下一次计划时间开始。'))">{{r.enabled?'暂停':'恢复'}}</button>
@@ -348,6 +364,10 @@ function wipe(n:Notice){request('clear',n.id,'从当前身份的收件箱移除�
    <details v-if="feed?.deleted?.length"><summary>最近删除 · 保留 24 小时</summary>
     <button v-for="r in feed.deleted" :key="r.id" :disabled="!canChange" @click="request('restore',r.id,'恢复为暂停状态？请重新核对时间、接收人和账号。')">恢复 {{r.title}} · {{schedule(r)}}</button>
    </details>
+   <section v-if="feed?.acknowledgements?.length" class="soft">
+    <b>团队知悉回执</b>
+    <p v-for="(a,i) in feed.acknowledgements" :key="i">{{a.title}} · {{clock(a.at)}}<br/>{{people[a.by]}} 已知悉 {{a.ackAt?clock(a.ackAt):''}}</p>
+   </section>
    <details v-if="feed?.receipts?.length"><summary>外发回执 · 仅状态</summary><div v-for="r in feed.receipts" :key="r.id">
     <p>{{clock(r.at)}} · {{r.title}} · {{r.status}}</p>
     <button v-if="r.delivery==='rejected'" :disabled="!canChange" @click="request('retry',r.id,'确认原渠道重试？')">重试发送</button>
@@ -362,9 +382,9 @@ function wipe(n:Notice){request('clear',n.id,'从当前身份的收件箱移除�
    <section v-if="!inbox.length" class="empty"><Mail/><b>暂无提醒</b><p>保存任务后可试跑一次。</p></section>
    <section v-for="n in inbox" :key="n.id" class="notice">
     <div class="row between"><b>{{n.title}}</b><small class="tag" v-if="n.unread">未读</small></div>
-    <small>{{clock(n.at)}} · {{n.manual?'试跑':'定时'}} · {{n.status}}</small>
+    <small>{{clock(n.at)}} · {{acknowledgement(n)}} · {{n.status}}</small>
     <p v-if="n.inactive" class="alert">提醒已失效，原安排无需执行。</p>
-    <p v-else-if="n.near">刚分配，提醒时距截止约 {{Math.max(1,Math.round(((n.deadline||n.at)-n.at)/60000))}} 分钟。</p>
+    <p v-else-if="n.near">刚分配{{untilDue(n)}}。</p>
     <p v-else-if="n.at-n.due>90000">补执行 · 原定 {{clock(n.due)}}</p>
     <details v-if="n.inactive"><summary>历史内容</summary>{{n.text}}</details>
     <div v-else class="message" :class="{alert:n.failed}">{{n.text}}</div>
@@ -398,6 +418,11 @@ function wipe(n:Notice){request('clear',n.id,'从当前身份的收件箱移除�
     <label v-if="draft.freq==='once'">执行日期<input type="date" v-model="draft.atDate" required/></label>
     <label>执行时间<input type="time" v-model="draft.time" required/></label>
    </div>
+   <details v-if="draft.freq!=='once'" :open="!!draft.startDate||!!draft.stopDate">
+    <summary>执行范围{{runWindow(draft)}}</summary>
+    <div class="pair"><label>开始日期<input type="date" v-model="draft.startDate"/></label>
+     <label>结束日期（含）<input type="date" v-model="draft.stopDate" :min="draft.startDate"/></label></div>
+   </details>
    <div class="pair" v-for="(_,i) in draft.extraTimes" :key="i"><label>时刻 {{i+2}}<input type="time" required v-model="draft.extraTimes[i]"/></label><button type="button" @click="draft.extraTimes.splice(i,1)">移除时刻</button></div>
    <button v-if="draft.freq!=='once'&&draft.extraTimes.length<11" type="button" @click="draft.extraTimes.push('')">增加执行时刻</button>
    <small v-if="draft.freq==='monthly'&&!draft.endMonth">当月没有该日期时，在当月最后一天执行。</small>
@@ -423,8 +448,11 @@ function wipe(n:Notice){request('clear',n.id,'从当前身份的收件箱移除�
    <h3>核对{{old?'修改':'新任务'}}</h3>
    <section>
     <div v-if="old" class="soft"><b>本次变更</b><div v-for="k in changeFields" :key="k">{{fields[k]}} · {{fieldValue(old,k)}} → {{fieldValue(draft,k)}}</div><div v-if="!changeFields.length">保留原计划</div></div>
-    <b>{{draft.title}}</b><div>{{schedule(draft)}} · {{site.zone}}</div>
-    <div v-if="draft.kind==='summary'">{{draft.basis==='demo'?'截至演示回放日':'上一个完整周期'}} · {{draft.topics.map(t=>parts[t]).join('、')}}</div>
+    <b>{{draft.title}}</b><div>{{schedule(draft)}} · {{site.zone}}{{runWindow(draft)}}</div>
+    <details v-if="draft.freq!=='once'&&calendar.length"><summary>未来七天执行日历 · {{calendar.length}} 次</summary>
+     <p>{{calendar.join('、')}}</p></details>
+    <div v-if="draft.kind==='summary'">{{draft.basis==='demo'?'截至演示回放日':'上一个完整周期'}} · 包含 {{draft.topics.map(t=>parts[t]).join('、')}}
+      <p v-if="draft.topics.length<4">排除 {{excludedLabels}}</p></div>
     <div v-if="reportDates">首次统计 {{reportDates}}</div>
     <p>下次执行 {{preview.join('、')}}<br/><span v-if="draft.freq==='once'&&preview.length">距现在约 {{delayMinutes}} 分钟 · </span>{{draft.freq==='once'?'只执行一次，完成后自动结束':'未来 7 天共 '+countSeven+' 次'}}</p>
     <div v-if="draft.note">{{draft.note}}</div>

@@ -5,14 +5,15 @@
 
 <script setup lang="ts">
 import {computed,nextTick,onMounted,onBeforeUnmount,ref,shallowRef,watch} from 'vue'
-import {mask} from './shift/planner'
+import {mask,people,type Feed} from './shift/planner'
+import {actionName,team,type Journal} from './shift/analysis'
 const deskLabel='〔值班控制台 · 演示〕'
 const noteLimit=300-deskLabel.length
 import {Plus,Search,ArrowUpRight,Upload} from 'lucide-vue-next'
 import {activeIncident,ageLabel,api,ApiError,readApi,message,num,stamp,ruleName,unitName,type Device,type Sample,type Incident,type Audit,type Station} from './api'
 import {alarmHint,alarmQuery,inputError,parseReceipt,readingText,recoveryChanged,sampleRow,type AlarmSearch,type BatchReceipt,kinds,ledgerPage,type LedgerState,prepareUpload,receiptText,rowSelection,searchKey,type UploadPreview} from './operations'
 const props=defineProps<{station:Station;tab:string;ledger:Map<number,LedgerState>;devices:Device[];incidents:Incident[];incidentCounts?:{pending:number;active:number;total:number};writable:boolean;offline?:boolean}>()
-const emit=defineEmits<{change:[];view:[code:string];reconnect:[]}>()
+const emit=defineEmits<{change:[];view:[code:string];reconnect:[];source:[key:string]}>()
 const path='/api/stations/'+props.station.id
 const latest=shallowRef(new Map<string,Sample>()),activity=shallowRef<Audit[]>([])
 const saved=props.ledger.get(props.station.id)
@@ -163,6 +164,42 @@ function lookup(){
   void inspect(directId.value)
 }
 const incidentIndex=computed(()=>new Map(props.incidents.map(i=>[String(i.id),i])))
+const dutyAvailable=!!document.querySelector('meta[name="onf-duty"]')
+const shiftLog=shallowRef<Journal>(),scheduleLog=shallowRef<Feed>(),queryLog=ref(''),onlyShift=ref(false)
+const logFailure=ref(false)
+const chronology=computed(()=>{
+ const recurring:Record<string,string>={add:'新建',edit:'编辑',restore:'恢复',toggle:'切换启停',remove:'删除'}
+ const business=activity.value.map(a=>({at:a.ts,kind:'站内操作',source:'audit-'+a.id,by:a.who,action:actions[a.action]||a.action,detail:mask(a.detail||'')}))
+ const events=(shiftLog.value?.entries||[]).map(e=>({at:e.at,kind:'值班协作',source:e.taskId?'record-'+e.taskId:'reports',by:team[e.profile||'desk'],action:actionName[e.type],detail:(e.taskId?'#'+e.taskId+' · ':'')+e.code+' · '+mask(e.text)}))
+ const plans=(scheduleLog.value?.history||[]).map(e=>({at:e.at,kind:'定时任务',source:'plans',by:people[e.by],action:recurring[e.op]||e.op,detail:mask(e.title)}))
+ const stamp=(ms:number)=>new Date(ms).toLocaleString('sv-SE',{timeZone:props.station.zone,hour12:false})
+ const now=stamp(Date.now())
+ const term=queryLog.value.trim().toLowerCase()
+ return [...business,...events,...plans].filter(r=>{
+  const local=stamp(r.at)
+  if(onlyShift.value&&(local.slice(0,10)!==now.slice(0,10)||Math.floor(+local.slice(11,13)/8)!==Math.floor(+now.slice(11,13)/8)))return false
+  if(/^#\d+$/.test(term))return r.detail.startsWith(term+' · ')
+  return [r.kind,r.by,r.action,r.detail,local].join(' ').toLowerCase().includes(term)
+ }).sort((a,b)=>b.at-a.at)
+})
+async function shiftSources(signal:AbortSignal){
+ const part=async <T,>(base:string):Promise<T>=>{
+  const res=await fetch('/'+base+'/'+props.station.id,{signal,headers:{'X-ONF-Energy':'1','X-ONF-Profile':'desk'},cache:'no-store'})
+  if(!res.ok)throw Error()
+  return res.json()
+ }
+ try{
+  const [book,rules]=await Promise.all([part<{book:Journal}>('shift'),part<Feed>('reminders')])
+  if(!signal.aborted){shiftLog.value=book.book;scheduleLog.value=rules;logFailure.value=false}
+ }catch{if(!signal.aborted){logFailure.value=true;shiftLog.value=undefined;scheduleLog.value=undefined}}
+}
+function openSource(key:string){
+ if(key.startsWith('audit-')){
+  const row=document.getElementById(key)
+  row?.focus()
+  row?.scrollIntoView({block:'center'})
+ }else emit('source',key)
+}
 const audits=computed(()=>activity.value.map(a=>({
   ...a,batch:a.action==='TELEMETRY_BATCH'?parseReceipt(a.detail):undefined,
   incident:a.action==='INCIDENT_ACK'?incidentIndex.value.get(a.detail):undefined
@@ -191,6 +228,7 @@ async function read(){
     if(props.tab==='activity'){
       const records=await readApi<Audit[]>(path+'/activity',signal)
       if(!signal.aborted)activity.value=records
+      if(dutyAvailable&&!signal.aborted)await shiftSources(signal)
     }
   }catch(e){if(!signal.aborted)issue.value=message(e)}
 }
@@ -751,9 +789,22 @@ onBeforeUnmount(()=>{
     <p class="fine muted">迟到的越限记录仅供回顾，不改变当前状态。确认会留下处理记录，恢复状态由后续采样决定。模拟阈值不用于设备保护。</p>
   </template>
   <template v-else>
+    <div v-if="dutyAvailable" class="timeline">
+     <div class="bar"><h2>值班时间线</h2>
+      <label><input type="checkbox" v-model="onlyShift"/> 仅本班</label>
+      <input v-model="queryLog" aria-label="筛选值班时间线" placeholder="单号、日期、操作或负责人"/>
+     </div>
+     <p v-if="logFailure" role="alert">协作与定时记录暂未取得，仅显示业务操作。</p>
+     <small>本站 {{chronology.length}} 条可见记录 · 每班 8 小时 · 定时任务仅含本人或共享变更</small>
+     <div class="events"><details v-for="(r,i) in chronology" :key="r.kind+r.at+i">
+       <summary>{{when(r.at)}} · {{r.kind}} · {{r.by}} · {{r.action}}</summary>
+       <p>{{r.detail}}</p>
+       <button class="link" :disabled="offline" @click="openSource(r.source)">{{r.source==='plans'?'查看任务列表':r.source==='reports'?'查看交班记录':r.source.startsWith('record-')?'查看处理经过':'定位站内操作'}}</button>
+     </details><p v-if="!chronology.length">没有符合条件的记录</p></div>
+    </div>
     <div class="bar"><h2>站内操作 <small>最近 200 条</small></h2></div>
     <div class="scroll"><table><thead><tr><th>记录时间</th><th>操作身份</th><th>动作</th><th>对象与结果</th></tr></thead>
-      <tbody><tr v-for="a in audits" :key="a.id">
+      <tbody><tr v-for="a in audits" :key="a.id" :id="'audit-'+a.id" tabindex="-1">
         <td data-label="记录时间">{{when(a.ts)}}</td><td data-label="操作身份">{{a.who}}</td>
         <td data-label="动作">{{actions[a.action]||a.action}}</td>
         <td data-label="对象与结果">
@@ -1089,4 +1140,9 @@ onBeforeUnmount(()=>{
   .operation .fields.review { padding-inline:5px }
   .edit-actions small.muted { font-size:11px }
 }
+.timeline{margin-bottom:20px;overflow-wrap:anywhere}
+.timeline input:not([type=checkbox]){max-width:100%;width:min(100%,280px);padding:9px}
+.timeline .events{max-height:38dvh;overflow:auto;margin-top:10px}
+.timeline .events summary{padding:10px 0;cursor:pointer;color:var(--accent);border-top:1px solid var(--line)}
+.timeline p{white-space:pre-line}
 </style>

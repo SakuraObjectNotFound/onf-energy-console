@@ -294,3 +294,60 @@
  .hand .sh-box.sh-assistant:has(.sh-lead) .sh-answer p:not(.sh-short){line-height:1.35}
  .hand .sh-box.sh-assistant .sh-lead button{min-height:42px}
 }
+
+.sh-due{font-size:14px;color:var(--sh);display:block;line-height:1.45}
+.shift .past{color:#a0341e}
+.sh-story{margin-block:10px;min-width:0;max-height:40dvh;overflow:auto}
+.sh-story summary{cursor:pointer;padding:10px 0;border-block-start:1px solid var(--stroke);color:var(--sh)}
+.sh-story p,.sh-dialog .sh-review{white-space:pre-line}
+@media(max-height:480px) and (max-width:519px){
+ .hand .sh-box.sh-assistant .sh-compose{order:-7}
+ .hand .sh-box.sh-assistant:has(.sh-lead) .sh-answer{display:contents}
+ .hand .sh-box.sh-assistant .sh-answer h1{order:-6;font-size:15px;line-height:1.2}
+ .hand .sh-box.sh-assistant .sh-due{order:-5;font-size:12px}
+ .hand .sh-box.sh-assistant .sh-lead{order:-4}
+ .hand .sh-box.sh-assistant .sh-answer>p{order:-2}
+ .hand .sh-box.sh-assistant{gap:4px}
+ .hand .sh-box.sh-assistant .sh-request{order:0}
+}
+@media(min-width:2050px){
+ .shift:not(.hand):has(.sh-queue){max-width:2600px;grid-template-columns:minmax(0,1fr) minmax(390px,25%);align-items:start}
+ .shift:not(.hand):has(.sh-queue)>*{grid-column:1}
+ .shift:not(.hand):has(.sh-queue)>.sh-queue{grid-column:2;grid-row:1/8;position:sticky;top:24px;max-height:calc(100dvh - 64px);overflow:auto}
+ .shift:not(.hand) .sh-work{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-height:480px) and (max-width:599px){
+ .shift:not(.hand) .sh-assistant:has(.sh-lead){display:flex;flex-direction:column;gap:5px;padding-block:7px}
+ .shift:not(.hand) .sh-assistant:has(.sh-lead) .sh-answer{display:contents}
+ .shift:not(.hand) .sh-assistant:has(.sh-lead) .sh-answer h1{order:-1;font-size:16px}
+ .shift:not(.hand) .sh-assistant:has(.sh-lead) .sh-due{order:-1;font-size:13px}
+ .shift:not(.hand) .sh-assistant .sh-lead{order:-1}
+ .shift:not(.hand) .sh-assistant .sh-request{order:0}
+}
+@media(max-height:480px) and (max-width:519px){
+ .shift.hand{gap:4px}
+ .shift.hand .sh-box.sh-assistant:has(.sh-lead){display:grid;grid-template-columns:minmax(0,1fr) minmax(0,42%);gap:3px 7px;padding:5px 8px;align-items:center}
+ .shift.hand .sh-box.sh-assistant:has(.sh-lead) .sh-compose{grid-row:1}
+ .shift.hand .sh-box.sh-assistant:has(.sh-lead) .sh-request{grid-row:auto}
+ .shift.hand .sh-assistant:has(.sh-lead)>*,.shift.hand .sh-assistant:has(.sh-lead) .sh-answer>*{grid-column:1/-1}
+ .shift.hand .sh-assistant:has(.sh-lead) .sh-answer h1{grid-column:1;grid-row:2}
+ .shift.hand .sh-assistant:has(.sh-lead) .sh-due{grid-column:1;grid-row:3;line-height:1.25}
+ .shift.hand .sh-box.sh-assistant:has(.sh-lead) .sh-lead{grid-column:2;grid-row:2/4}
+ .shift.hand .sh-lead button{padding:4px;font-size:13px}
+ .shift.hand .sh-lead svg,.shift.hand .sh-lead .sh-device{display:none}
+}
+@media(max-width:319px),(max-height:300px){
+ .shift.hand:not(:has(>.sh-warn))>.sh-assistant{order:-1;padding-block:3px}
+ .shift.hand .sh-box.sh-assistant .sh-compose{order:-8}
+ .shift.hand .sh-box.sh-assistant:has(.sh-lead){padding-block:2px}
+}
+@media(max-height:300px) and (min-width:520px){
+ .shift.hand .sh-box.sh-assistant:has(.sh-lead) .sh-compose{grid-row:1}
+ .shift.hand .sh-box.sh-assistant:has(.sh-lead) .sh-lead{grid-row:2}
+}
+@media(max-width:519px) and (min-height:481px) and (max-height:680px){
+ .hand .sh-box.sh-assistant:has(.sh-lead) .sh-compose{order:-8}
+}
+@media(max-width:259px){
+ .shift.hand .sh-box.sh-assistant:has(.sh-lead){display:flex;align-items:stretch}
+}

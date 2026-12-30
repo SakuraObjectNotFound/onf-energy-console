@@ -219,6 +219,11 @@ async function fromShift(q:Jump){
   if(q.tool==='overview'){field.value=q.metric||'';at.value=q.at;syncRoute()}
   if(q.tool==='market'){marketDate.value=q.day||'';syncRoute()}
 }
+function viewDutySource(key:string){
+ if(!site.value||!dutyAvailable||busy.value||offline.value||invalid.value||!allowLeave())return
+ sessionStorage.setItem('onf:notice:desk:'+site.value.id,key)
+ navigate('shift')
+}
 function go(id:string,code=''){
   if(invalid.value||busy.value||offline.value)return
   if(active.value===id&&!code){closeDrawer();return}
@@ -432,7 +437,7 @@ onUnmounted(()=>{
           <b v-if="item.id==='incidents'&&pendingCount">{{pendingCount}}{{!incidentCounts&&incidents.length===500?'+':''}}</b>
         </a>
       </template>
-      <a v-if="patrol&&site&&!invalid&&!busy" :href="'/mobile/?duty=4#station='+site.id" target="_blank" rel="noopener"><Smartphone :size="19"/>手机巡站 ↗</a>
+      <a v-if="patrol&&site&&!invalid&&!busy" :href="'/mobile/?duty=5#station='+site.id" target="_blank" rel="noopener"><Smartphone :size="19"/>手机巡站 ↗</a>
     </nav>
     <footer>
       <span><ShieldCheck :size="17"/> {{label}}　审核版</span>
@@ -462,7 +467,7 @@ onUnmounted(()=>{
       <div class="spacer"></div>
       <span class="mode" v-if="user"><i></i>{{label}}</span>
       <button v-if="active!=='market'" class="iconbtn" aria-label="刷新数据" title="刷新数据" @click="reload" :disabled="busy"><RefreshCw :size="18"/></button>
-      <a v-if="patrolBill" :href="'/mobile/?duty=4#station='+site?.id+'&tab=market'">返回巡站</a>
+      <a v-if="patrolBill" :href="'/mobile/?duty=5#station='+site?.id+'&tab=market'">返回巡站</a>
       <button v-else class="iconbtn" aria-label="打开告警" @click="go('incidents')"><Bell :size="19"/></button>
     </header>
     <main ref="main" tabindex="-1" id="main">
@@ -502,7 +507,7 @@ onUnmounted(()=>{
         </KeepAlive>
         <p class="readonly-note" v-if="readOnlyMarket" role="status">巡站账单 · 只读</p>
         <Market v-if="active==='market'" @submitting="marketSubmitting=$event" :initial-date="marketDate" :initial-version="marketVersion" @date="chooseDate" @dirty="marketDirty=$event" :station="site" :writable="user?.role==='operator'&&!readOnlyMarket" :offline="offline" :demo="!!user?.demo"/>
-        <Operations v-else-if="active!=='overview'&&active!=='shift'" ref="operations" @reconnect="!busy&&load(true)" :offline="offline" :ledger="ledger" :key="active+':'+site.id" :tab="active" :station="site" :writable="writable||(!offline&&active==='incidents'&&user?.role==='inspector')" :devices="devices" :incidents="incidents" :incident-counts="incidentCounts" @change="reload" @view="c=>go('overview',c)"/>
+        <Operations v-else-if="active!=='overview'&&active!=='shift'" ref="operations" @source="viewDutySource" @reconnect="!busy&&load(true)" :offline="offline" :ledger="ledger" :key="active+':'+site.id" :tab="active" :station="site" :writable="writable||(!offline&&active==='incidents'&&user?.role==='inspector')" :devices="devices" :incidents="incidents" :incident-counts="incidentCounts" @change="reload" @view="c=>go('overview',c)"/>
       </template>
     </main>
   </div>

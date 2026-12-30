@@ -2,13 +2,13 @@
      SPDX-License-Identifier: MIT -->
 <script setup lang="ts">
 import { computed,ref,shallowRef,onMounted,onBeforeUnmount,watch,nextTick } from 'vue'
-import {devicesFor,manualNotes,readingError,shouldMeasure,taskVersion,timePoints,withNotes} from './duty'
+import {energyRange,questionDay,samplingWindow,requestedMetrics,requiresReason,devicesFor,manualNotes,readingError,shouldMeasure,taskVersion,timePoints,withNotes} from './duty'
 import {stages,team} from './analysis'
 import type {Task,Assignment} from './analysis'
 import OfflinePack from './OfflinePack.vue'
 import TasksPanel from './TasksPanel.vue'
 import {CalendarClock} from 'lucide-vue-next'
-import {plans,sensitive,mask,wall,assignments,reconcilePack} from './planner'
+import {estimate,instant,inquiry,scheduleLookup,plans,sensitive,mask,wall,assignments,reconcilePack} from './planner'
 import { Sparkles, ArrowUp, ArrowRight, Bell, Smartphone, RefreshCw, X, FileText, Check, ListChecks, ChevronRight, ClipboardCheck, History, Copy, Radio, ChartNoAxesCombined, Clock3, Send, CircleAlert, Search, BatteryCharging, ArrowLeft, RotateCcw, TriangleAlert, Thermometer, ShieldCheck } from 'lucide-vue-next'
 import {kinds,metrics,scenes,actionName,slots,preferred,num,hour,step,relevant,incidentName,alertMetric,intent,seriesPath} from './analysis'
 import type {Site,Jump,Snapshot,Metric,Journal,Scene,Screen,Action,Tool} from './analysis'
@@ -22,7 +22,7 @@ let initialDraft='',focusedTask=''
 const profile=computed(()=>props.mobile?props.profile||'a':'desk')
 const chosenTask=ref(0),scope=ref(''),owner=ref(''),deadline=ref(''),assignee=ref<Assignment|''>('')
 const heldForCorrection=ref(false),readOnlyQuery=ref(false),retest=ref(false),reassignTo=ref<Assignment|''>('')
-const stationChoices=ref<Site[]>([])
+const stationChoices=ref<Site[]>([]),stationResults=ref<Record<number,string>>({})
 const timesRequested=ref<number[]>([])
 const assignedHint=ref<Assignment|''>(''),notice=ref(''),suggestions=ref<string[]>([]),requestedAlarm=ref(0),dispatchMode=ref(false)
 const measured=ref(''),reading=ref<number|null>(null),lead=ref(15)
@@ -34,7 +34,7 @@ function clarify(msg:string,options:string[]=[],edit=false){
  heldForCorrection.value=true;notice.value=msg;suggestions.value=options;info.value='';showHistory.value=false
  if(edit){input.value=question.value;void nextTick(()=>composer.value?.focus({preventScroll:true}))}
 }
-function resetAnswer(){stationChoices.value=[];readOnlyQuery.value=false;timesRequested.value=[];reassignTo.value='';heldForCorrection.value=false;notice.value='';suggestions.value=[];requestedAlarm.value=0;dispatchMode.value=false;assignedHint.value=''}
+function resetAnswer(){pendingIntent.value='';detailFilter.value=0;changedDeadline.value='';dispatchRequest.value='';stationChoices.value=[];stationResults.value={};readOnlyQuery.value=false;timesRequested.value=[];reassignTo.value='';heldForCorrection.value=false;notice.value='';suggestions.value=[];requestedAlarm.value=0;dispatchMode.value=false;assignedHint.value=''}
 
 const pinReview=ref(false),savedReport=ref(''),reportSource=ref(''),reportVersion=ref(''),returnDraft=ref(false)
 let draftContext:{day:string;code:string;metric:Metric;point:number}|undefined
@@ -111,8 +111,8 @@ const checkStatus=computed(()=>{
 })
 const stageLabel=computed(()=>stages[task.value?.stage||'closed'])
 const myTasks=computed(()=>onPhone?inboxTasks.value:tasks.value)
-const todoQuestion=computed(()=>/几项|几条|任务数量|还剩|待办|没做|未完成|未完|待跟进|需跟进|事情要做|要做什么|哪些任务|待处理事项/.test(question.value))
-const ownCount=computed(()=>myTasks.value.filter(t=>onPhone?t.stage!=='checked':t.stage==='checked'||t.stage==='follow').length)
+const todoQuestion=computed(()=>/几项|几条|任务数量|还剩|待办|没做|没办完|逾期|未完成|未完|待跟进|需跟进|事情要做|要做什么|哪些任务|待处理事项/.test(question.value))
+const ownCount=computed(()=>myTasks.value.filter(t=>onPhone?t.stage!=='checked':t.stage==='checked'||expired(t)).length)
 const queueText=computed(()=>'待我处理 '+(ownCount.value+(data.value?.pending||0))+' · 等待他人 '+(myTasks.value.length-ownCount.value)+' · 自动计划 '+upcoming.value.length)
 const howMany=computed(()=>myTasks.value.length+(data.value?.pending||0)+upcoming.value.length)
 const priority=computed(()=>task.value?.stage==='follow'?task.value:undefined)
@@ -130,7 +130,7 @@ const stateText=computed(()=>{
 const alertText=computed(()=>{
  const a=alert.value
  if(!a)return scope.value?scope.value+' · '+(data.value?.total===alarms.value.length||data.value?.total===data.value?.alerts.length?'当前查询中未发现待处理告警。':'最近 '+data.value?.alerts.length+' 条中未发现待处理告警，历史记录请查告警中心。'):stateText.value
- return '告警 #'+a.id+' · '+a.deviceCode+' 在 '+(siteDate(a.openedMs)===data.value?.day?'':siteDate(a.openedMs)+' ')+siteTime(a.openedMs)+' 触发'+incidentName(a)+'告警，记录值 '+num(a.reading)+' '+kinds[alertMetric(a)][1]+'。'+(a.historical?'历史补报。':a.recoveredMs?'已恢复。':'尚未恢复。')+(a.ackMs?'已确认。':'待人工确认。')
+ return '告警 #'+a.id+' · '+a.deviceCode+' 在 '+(siteDate(a.openedMs)===data.value?.day?'':siteDate(a.openedMs)+' ')+siteTime(a.openedMs)+' 触发'+incidentName(a)+'告警，记录值 '+num(a.reading)+' '+kinds[alertMetric(a)][1]+'。'+(a.historical?'历史补报。':a.recoveredMs?'已恢复。':'尚未恢复。')+(a.ackMs?'已确认 · '+wall(a.ackMs,props.site.zone)+' · '+mask(a.ackBy||'未登记身份')+'。'+mask(a.note||'未登记处置文字。'):'待人工确认。')
 })
 const change=computed(()=>{
  const list=values.value
@@ -180,30 +180,101 @@ const whyNow=computed(()=>{
  if(t)return '#'+t.id+' 正等待'+(onPhone?'值班复核':team[t.assigned]+' 回传')+'。'
  return s.active?'已确认的告警仍需跟踪恢复情况。':'当前没有需要手动处理的工作。'
 })
-const wantsEnergy=computed(()=>/光伏.*发电量|光伏.*多少度/.test(question.value))
+const deadlineNow=ref(Date.now())
+const expired=(t:Task)=>t.stage==='follow'&&Date.parse(t.due)<=deadlineNow.value
+const dueLabel=(t:Task)=>(expired(t)?'已到期 · ':'截止 ')+dueText(t.due)+' · '+team[t.assigned]
+const queuePreview=computed(()=>{
+ const s=data.value
+ if(!s)return ''
+ const steps:string[]=[]
+ if(s.active||s.pending)steps.push((s.pending?'核对待确认告警':'跟踪未恢复告警')+' · '+(alert.value?.deviceCode||s.pending+' 条'))
+ for(const t of [...myTasks.value].sort((a,b)=>Number(expired(b))-Number(expired(a)))){
+  steps.push('#'+t.id+' '+t.code+' · '+(t.stage==='checked'?'值班台复核':t.stage==='follow'?dueLabel(t):team[t.assigned]+' 回传'))
+ }
+ if(upcoming.value[0])steps.push('下次提醒 '+upcoming.value[0].title+' · '+wall(upcoming.value[0].next,props.site.zone))
+ return steps.slice(0,3).map((v,i)=>(i+1)+'. '+v).join('。')||whyNow.value
+})
+const detailFilter=ref(0),pendingIntent=ref<''|'reschedule'|'cancel'>(''),changedDeadline=ref('')
+const dispatchRequest=ref('')
+const multi=computed(()=>requestedMetrics(question.value))
+const lastReading=computed(()=>/最新|刚刚|刚才采集|最近一条/.test(question.value)&&!timesRequested.value.length)
+function valuesFor(s:Snapshot){
+ const selected=s.start+pointer.value*step
+ const from=(rows:Snapshot['rows'])=>rows.find(r=>r.ts===selected)
+ const available=multi.value.map(k=>{
+  const r=from(s.rows)
+  const siteData=!devicesFor(question.value,s.devices).known.length
+  const row=r?.[k]!=null?r:siteData?from(s.storage):r
+  return {k,code:row?.deviceCode,value:row?.[k],unit:kinds[k][1]}
+ })
+ const [a,b]=available
+ const compare=/差|相比|对比/.test(question.value)&&a?.value!=null&&b?.value!=null&&a.unit===b.unit
+ return s.day+' '+time(pointer.value)+' · '+available.map(x=>kinds[x.k][0]+(x.value==null?'缺测':(' '+num(x.value)+' '+x.unit+'（'+x.code+'）'))).join('，')+
+  (compare?'。'+kinds[a.k][0]+'与'+kinds[b.k][0]+'相差 '+num(Math.abs(a.value!-b.value!))+' '+a.unit:'')+'。'
+}
+const paidBreakdown=computed(()=>screen.value==='trade'&&/哪.*时段|贡献|差额来源|差这么多|偏差明细|操作记录|操作审计/.test(question.value))
+const timeline=computed(()=>[...(book.value?.entries||[])].filter(e=>e.taskId===detailFilter.value))
+const handoverFilter=ref(''),handoverList=computed(()=>(book.value?.entries||[]).filter(e=>e.type==='handover'&&(!onPhone||e.profile===profile.value||e.profile==='desk')&&(!handoverFilter.value||e.profile===handoverFilter.value)&&(!/今天|今日/.test(question.value)||wall(e.at,props.site.zone).slice(0,10)===wall(Date.now(),props.site.zone).slice(0,10))))
+const viewingReports=computed(()=>/交班|交接/.test(question.value)&&/记录有哪些|历史|查看|查一下|上次|已保存|有哪些|最近|草稿/.test(question.value)&&!/生成|起草|新建|续写/.test(question.value))
+const missingReason=computed(()=>action.value==='close'&&requiresReason(task.value)&&(!draft.value.trim()||/^已阅读巡站回执/.test(draft.value.trim())))
+function postedDate(raw:string,t:Task){
+ const minutes=raw.match(/(?:延后|推迟|顺延|延期)\s*(\d+|半)\s*(个?小时|分钟)/)
+ const localZone=Intl.DateTimeFormat().resolvedOptions().timeZone
+ if(minutes){
+  const duration=minutes[1]==='半'?30:Number(minutes[1])*(minutes[2].includes('小时')?60:1)
+  return wall(Date.parse(t.due)+duration*60000,localZone).replace(' ','T')
+ }
+ const when=estimate(raw,profile.value,props.site.zone)
+ if(when.freq==='once'&&when.time&&when.atDate){
+  const stamp=instant(when.atDate,when.time,props.site.zone)
+  if(Number.isFinite(stamp))return wall(stamp,localZone).replace(' ','T')
+ }
+ return ''
+}
+function prepareChange(t:Task,verb:'reschedule'|'cancel',q:string){
+ if(onPhone)return clarify('需由值班台核对'+(verb==='cancel'?'撤回':'延期')+'。可复制说明交给值班员。',['核查单 #'+t.id])
+ if(verb==='cancel'?t.stage!=='open':t.stage!=='follow')return clarify('核查单 #'+t.id+' 当前为'+stages[t.stage]+'，无法执行此操作。',['核查单 #'+t.id])
+ inspectTask(t);pendingIntent.value=verb;question.value=q
+ if(verb==='reschedule')changedDeadline.value=postedDate(q,t)
+}
+const wantsEnergy=computed(()=>/发电量|光伏.*多少度/.test(question.value))
 function powerAnswer(s:Snapshot){
  if(wantsEnergy.value){
-  const g=grid.value
-  if(metric.value!=='pvKw'||g.count!==96||g.duplicates||g.offgrid)return s.day+' 缺少完整的 96 点光伏功率，无法可靠估算全天发电量。'
-  const kwh=values.value.reduce<number>((sum,n)=>sum+(n??0)*0.25,0)
-  return s.day+' 估算 '+num(kwh)+' kWh。96 点齐全，以每个采样值近似该 15 分钟平均功率，未取得电表累计量。'
+  const range=energyRange(question.value,timesRequested.value)
+  if(range.issue||range.first==null||range.end==null)return range.issue||'请核对区间。'
+  const {first,end}=range,n=end-first
+  const subset=values.value.slice(first,end)
+  const label=s.day+' '+time(first)+' 至 '+(end===96?'24:00':time(end))
+  if(metric.value!=='pvKw'||subset.length!==n||subset.some(v=>v==null)||grid.value.duplicates||grid.value.offgrid)return label+' 采样不足或未对齐，无法可靠估算该区间。'
+  const kwh=subset.reduce<number>((sum,v)=>sum+(v??0)*0.25,0)
+  return label+' 估算 '+num(kwh)+' kWh。'+n+' 段齐全，按每段起点的功率 × 0.25 小时累加，不计结束时刻。'
+ }
+ if(multi.value.length>1)return simul.value?'演练中请逐项核对指标。':valuesFor(s)
+ if(lastReading.value&&!simul.value){
+  const row=latest.value
+  if(row&&row[metric.value]!=null)return '最新采样 '+wall(row.ts,s.zone)+' '+s.zone+' · '+num(row[metric.value])+' '+unit.value+'。'+(row.ts%step?'非整刻样本，未计入整刻曲线。':'')+'当日整刻曲线 '+grid.value.count+'/96 点。'
  }
  if(timesRequested.value.length>1)return s.day+' · '+timesRequested.value.map(i=>time(i)+' '+(values.value[i]==null?'缺测':num(values.value[i])+' '+unit.value)).join('，')
  if(/充电|放电|充放/.test(question.value)&&metric.value==='powerKw'){
   if(device.value?.kind!=='ESS'||current.value==null)return '当前设备缺少明确的储能方向或功率依据。'
   return time(pointer.value)+' '+(current.value===0?'待机':current.value>0?'放电':'充电')+' · '+num(current.value)+' kW。本站储能放电为正，充电为负。'
  }
- return evidence.value
+ return s.day+' · '+evidence.value
 }
 const title=computed(()=>{
  const s=data.value, a=alert.value, currentTask=task.value
  if(!s)return '正在核对站点记录'
+ if(stationChoices.value.length)return '逐站核对 · 只读'
+ if(detailFilter.value)return '核查单 #'+detailFilter.value+' · 处理经过'
+ if(viewingReports.value&&!notice.value)return '交班记录 · '+props.site.name
  if(notice.value)return notice.value.startsWith('核查 #')?'核查记录':'请先核对问题'
+ if(pendingIntent.value&&currentTask)return '#'+currentTask.id+' · 待核对'+(pendingIntent.value==='cancel'?'撤回':'延期')
  if(reassignTo.value&&currentTask)return '#'+currentTask.id+' · 待确认改派'
+ if(dispatchMode.value&&current.value==null)return '缺少可用依据'
  if(dispatchMode.value)return '准备派发 '+s.code+' · '+(assignedHint.value?team[assignedHint.value]:'请选择接收人')
  if(requestedAlarm.value&&a)return '告警 #'+a.id+' · '+a.deviceCode+' · '+(a.recoveredMs?'已恢复':'未恢复')
  switch(screen.value){
-  case 'power':return wantsEnergy.value?'光伏发电量 · '+s.code:device.value?device.value.code+' · '+name.value+'变化':'没有可分析的设备'
+  case 'power':return multi.value.length>1?'同一时刻 · 指标核对':wantsEnergy.value?'光伏发电量 · '+s.code:device.value?device.value.code+' · '+name.value+'变化':'没有可分析的设备'
   case 'records':return '核对每个时点的原始依据'
   case 'alarm':return (scope.value?scope.value+' · ':'')+(pendingAlerts.value?'还有 '+pendingAlerts.value+' 条告警待确认':liveAlerts.value?'仍有 '+liveAlerts.value+' 条告警未恢复':'未查到待处理告警')
   case 'compare':return weekly.value?'上周与本周 · 模拟结算':/收益|结算|账单/.test(question.value)?'两日模拟结算':'同一时刻 · 两日对比'
@@ -215,7 +286,7 @@ const title=computed(()=>{
   case 'boundary':return '需要由你核对并决定'
   case 'patrol':return currentTask?'#'+currentTask.id+' · '+currentTask.code+' · '+stageLabel.value:onPhone?'查看本站核查任务':'为巡站人员准备核查单'
  }
- if(todoQuestion.value)return queueText.value
+ if(todoQuestion.value||/先做哪|最重要的|优先级|手里还有/.test(question.value))return queueText.value
  if(priority.value&&(!onPhone||!currentTask||currentTask.stage!=='open'))return '跟进 #'+priority.value.id+' · '+priority.value.code+' · '+priority.value.owner
  if(s.day!==s.baseDay)return s.day+' · 回放核对'
  if(pendingTask.value&&onPhone&&currentTask?.stage==='open')return '请核查 #'+currentTask.id+' · '+currentTask.code+' 并回传结果'
@@ -248,6 +319,14 @@ const compareText=computed(()=>{
 })
 const guidance=computed(()=>{
  if(notice.value)return notice.value
+ if(viewingReports.value)return (handoverList.value.length?'已保存 '+handoverList.value.length+' 份。':'当前范围尚未交班。')+(savedReport.value?'当前标签有暂存草稿。':'当前标签没有暂存草稿。')
+ if(pendingIntent.value&&task.value)return pendingIntent.value==='cancel'?'核对撤回 #'+task.value.id+'，确认前原任务仍有效。':'原期限 '+dueText(task.value.due)+(changedDeadline.value?'，拟调整到 '+wall(new Date(changedDeadline.value).getTime(),props.site.zone)+' '+props.site.zone:'，请在核对页填写新期限。')
+ if(paidBreakdown.value){
+  const m=data.value?.market
+  const rows=m?.contributions||[]
+  return (m?.source==='SIMULATION'?'模拟计量':m?.source||'结算账单')+' · '+(rows.length?'按偏差金额绝对值排序，前三段为 '+rows.map(r=>time(r.index)+' '+(r.amount>0?'+':'')+num(r.amount)+' 元').join('、'):'缺少逐段结算数据，无法排序。')
+ }
+ if(dispatchMode.value&&current.value==null)return '当前日期或采样点没有可用读数，无法派发。请先核对原始记录。'
  if(dispatchMode.value)return '核对 '+data.value?.day+' '+time(pointer.value)+' · '+name.value+' '+num(current.value)+' '+unit.value+'，确认后才派发。'
  const s=data.value
  if(!s)return ''
@@ -272,6 +351,7 @@ const guidance=computed(()=>{
  case 'help':return '可以问“BMS-01 为什么报警”“查昨天的功率”“这会影响结算吗”，或说“交给手机巡站”。本地规则仅处理本站已有数据。'
  case 'actions':return '打开原有页面查看详细功能。不会替你提交或修改记录。'
  }
+ if(/先做哪|最重要的|优先级|手里还有|刚接班|当班风险|先做什么/.test(question.value))return queuePreview.value
  if(todoQuestion.value)return whyNow.value+' '+s.pending+' 条告警待确认，'+myTasks.value.length+' 张核查单未结。'
  if(priority.value&&(!onPhone||task.value?.stage!=='open'))return '核查 #'+priority.value.id+' · '+priority.value.report?.text+' 期限 '+dueText(priority.value.due)+(onPhone?'。请补交复测结果。':'。等待现场复测，或核实后代录。')
  if(!playback.value)return evidence.value
@@ -374,6 +454,7 @@ function refresh(){
  return r?load(r.day,r.code,r.field,r.pos):load(data.value?.day,data.value?.code,metric.value,pointer.value)
 }
 async function poll(){
+ deadlineNow.value=Date.now()
  if(!active||!data.value||document.hidden||blocked.value||dialog.value?.open||planner.value?.editing()||scene.value==='unavailable')return
  const s=data.value
  try{
@@ -403,7 +484,9 @@ onMounted(()=>{
  sessionStorage.removeItem(targetKey)
  if(jump){
   chosenTask.value=Number(jump)||0;screen.value='brief';scene.value='base';question.value='';scope.value=''
-  void load().then(()=>{if(jump==='inbox')void planner.value?.open('收件箱')})
+  void load().then(()=>{if(jump==='inbox'||jump==='plans')void planner.value?.open(jump==='inbox'?'收件箱':'任务列表')
+    else if(jump==='reports')send('查看交班历史')
+    else if(/^record-\d+$/.test(jump))send('查看核查单 #'+jump.slice(7)+' 的处理经过')})
  }else if(carry){scene.value='base';screen.value='brief';void load().then(()=>send(carry))}
  else void load(old.day,old.code,old.metric,old.pos)
  poller=window.setInterval(poll,4500)
@@ -453,7 +536,7 @@ function clearTurns(){
  remember()
 }
 function send(raw:string){
- const s=data.value,q=raw.trim()
+ const s=data.value,q=raw.trim().normalize('NFKC')
  if(!q){composer.value?.focus();return}
  if(!s||blocked.value||scene.value==='unavailable')return
  if(sensitive(q)){
@@ -461,27 +544,45 @@ function send(raw:string){
   clarify('联系方式只填在定时任务的接收账号栏。此条未加入追问记录。')
   return
  }
- const safeRead=/(?:不要|不用|请勿|别|不)派单[，,。 ]*只(?:查看|看|查)/.test(q)
- const command=intent(safeRead?q.replace(/(?:不要|不用|请勿|别|不)派单[，,。 ]*/,''):q),last=screen.value
+ const veto=/(?:不要|不用|请勿|先别|别|不)(?:派单|派发|确认(?:告警)?|提交|写入|转派|发送)/g
+ const cleaned=q.replace(veto,'')
+ const safeRead=cleaned!==q&&/看|查|知道|时间|时刻|告警|数据|多少|读数/.test(cleaned)
+ const command=intent(safeRead?cleaned:q),last=screen.value
+ if(safeRead&&/交给|派给|改派|派发|派单|提醒|发给/.test(cleaned))command.screen='stop'
  if(heldForCorrection.value&&!/近\s*(7|七)\s*天/.test(q)&&(/交给|派给|派发|派单|核查单发|这台|该设备|刚才|那台|回执|另派/.test(q))&&!/核查单\s*#?\d+/.test(q)){
   input.value='';question.value=q
   return clarify('上一问没有取得可用依据。请先重新选择设备和时点，再派发或追问。',s.devices.map(d=>d.code))
  }
  resetAnswer()
  readOnlyQuery.value=safeRead
+ const namedSites=props.sites.filter(x=>q.includes(x.name)||x.name.length>2&&q.includes(x.name.slice(0,2)))
  const stationIds=[...new Set([...q.matchAll(/(?:电站|站点)\s*#?\s*(\d+)|#?\s*(\d+)\s*号?站(?!点)/g)].map(m=>Number(m[1]||m[2])))]
- if(stationIds.length>1||/两[座个]?站|多站|各站|跨站|全部电站|所有站/.test(q)){
+ if(namedSites.length>1||stationIds.length>1||/两[座个]?站|多站|各站|跨站|全部电站|所有站/.test(q)){
   question.value=q;input.value=''
-  stationChoices.value=props.sites.filter(x=>!stationIds.length||stationIds.includes(x.id))
-  return clarify('当前仅查看 '+props.site.name+'，尚未汇总其他站。请逐站核对，选定单站后再操作。')
+  stationChoices.value=namedSites.length>1?namedSites:props.sites.filter(x=>!stationIds.length||stationIds.includes(x.id))
+  if(stationIds.some(id=>!props.sites.some(v=>v.id===id))){stationChoices.value=[];return clarify('有站点无法查看，请核对站号。')}
+  readOnlyQuery.value=true
+  const alarms=/告警|报警/.test(q)
+  clarify((alarms?'按各站当前告警台账核对总数、未恢复和待确认。':'选择站点核对同一指标和时刻。')+'保持在'+props.site.name+'，退出核对后再派单。')
+  if(alarms&&stationChoices.value.length<=2)for(const site of stationChoices.value)void singleStation(site)
+  return
  }
  const stationId=q.match(/(?:电站|站点)\s*#?\s*(\d+)|#?\s*(\d+)\s*号?站(?!点)/)
  const sid=Number(stationId?.[1]||stationId?.[2])
  const station=props.sites.find(x=>x.id!==s.id&&(sid?sid===x.id:q.includes(x.name)||q.includes(x.name.slice(0,2))&&x.name.length>2))
+ const taskChange=/延后|延期|推迟|顺延|调整跟进|(?:调整|改|修改).*?(?:期限|截止)|撤回/.test(q)&&/单|核查|工单|跟进|期限|截止/.test(q)
+ if(taskChange&&!station&&(!sid||sid===s.id)&&command.screen!=='boundary'&&command.screen!=='stop'&&!safeRead){
+  const id=q.match(/#\s*(\d+)|单\s*(\d+)/)
+  const t=id?myTasks.value.find(t=>t.id===Number(id[1]||id[2])):task.value
+  input.value='';question.value=q
+  if(!t)return clarify('请先选择仍在处理的核查单。')
+  if(!id&&!chosenTask.value&&myTasks.value.length>1)return clarify('请选择要调整的核查单。',myTasks.value.map(v=>'核查单 #'+v.id))
+  return prepareChange(t,/撤回/.test(q)?'cancel':'reschedule',q)
+ }
  if(command.screen==='boundary'||command.screen==='stop'){
   screen.value=command.screen;question.value=q;input.value='';info.value='';showHistory.value=false;remember();return
  }
- if((/周[一二三四五六日].*(总结|汇总)/.test(q)||plans(q))||/任务/.test(q)&&/修改|调整|改为|改成|停用|暂停|编辑/.test(q)){
+ if((/周[一二三四五六日].*(总结|汇总)/.test(q)||plans(q)||inquiry(q)||scheduleLookup(q))||/任务/.test(q)&&/修改|调整|改为|改成|停用|暂停|编辑/.test(q)){
   input.value='';info.value='';showHistory.value=false
   if(station||/全部电站|所有站|两站|多站/.test(q)||[...q.matchAll(/#(\d+)/g)].some(m=>+m[1]!==s.id)){
    info.value='定时任务按站点管理。请先切到目标电站再创建。'
@@ -506,6 +607,7 @@ function send(raw:string){
  }
  if(/撑几|支撑|续航|还能用多久/.test(q))return clarify('估算时长还需要可用电量、最低荷电限制、效率和持续负荷。当前不能仅凭瞬时功率推算。',['储能荷电状态','负荷功率'])
  if(/设备总数|多少设备|几台设备/.test(q))return clarify('本站已登记 '+s.devices.length+' 台设备。',s.devices.slice(0,6).map(d=>d.code+' 的读数'))
+ if(viewingReports.value){handoverFilter.value=/本人|我的/.test(q)?profile.value:'';screen.value='records';readOnlyQuery.value=true;return}
  if(/明天|后天|明早|明晚|下周|下月|预测|未来/.test(q))return clarify('没有未来预测数据。当前回放截至 '+s.baseDay+'，可查询回放日的同一时刻。',['回放日 '+(known[0]?.code||s.ess)+' '+(q.match(/\d{1,2}:\d\d/)?.[0]||'')+' '+(command.metric?kinds[command.metric][0]:'功率')])
  const item=q.match(/(?:核查单?|工单|任务|告警|报警)\s*(?:编号)?\s*#?\s*(\d+)|#(\d+)/)
  if(item&&!sid){
@@ -513,6 +615,10 @@ function send(raw:string){
   if(/核查|工单|任务|回执/.test(q)){
    const t=s.book.tasks.find(row=>row.id===id&&(!onPhone||row.assigned===profile.value))
    if(!t)return clarify('当前身份在本站没有可查看的核查单 #'+id+'。请检查单号。')
+   if(/经过|过程|历史|全过程|时间线/.test(q)){
+    detailFilter.value=id
+    return clarify('核查 #'+id+' · '+stages[t.stage]+'。下方按发生顺序列出每次处理。')
+   }
    if(/谁.*(回|填|报)|回传人|回复人/.test(q)){
     const e=t.report
     return clarify('核查 #'+t.id+' · '+(e?.profile?team[e.profile]+' 于 '+wall(e.at,props.site.zone)+' 回传。':'尚未回传。')+(t.closing?.profile?'复核记录 '+team[t.closing.profile]+'。':'')+'当前状态 '+stages[t.stage]+' · '+team[t.assigned]+'。',['核查单 #'+t.id])
@@ -540,6 +646,11 @@ function send(raw:string){
   inspectTask(t);question.value=q;return
  }
  let next=command.screen==='same'?last:command.screen
+ if(/哪.*时段.*贡献|贡献最大|偏差明细|交易.*操作记录|账单.*审计/.test(q)||last==='trade'&&/原因|差这么多|为什么|贡献/.test(q))next='trade'
+ if(/发电量|光伏.*多少度/.test(q)){next='power';command.metric='pvKw';readOnlyQuery.value=true}
+ if(requestedMetrics(q).length>1&&next!=='alarm'&&next!=='patrol'){next='power';readOnlyQuery.value=true}
+ if(/最新|刚刚/.test(q)&&next==='power')readOnlyQuery.value=true
+ if(/接班.*先|先做哪|最重要的|手里还有|我只有.*分钟/.test(q))next='brief'
  if(next==='compare'&&(/告警|报警|上月|本月|去年|同比|上季/.test(q)||weekly.value&&(!/收益|账单|结算|交易/.test(q)||/温度|功率|荷电/.test(q))))return clarify('当前支持同一设备、同一指标的两日时点比较，以及两周模拟结算比较。该请求缺少对应的比较资料。',['上周收益与本周相比','回放日 12:00 功率与昨天相比'])
  if(next==='compare'&&!weekly.value&&/结算|收益|账单/.test(q)&&!/昨天|昨日|前一日/.test(q))return clarify('请指定结算周期，例如昨天与回放日，或上周与本周。')
  if(!safeRead&&/交给|派给|派单|派发|另派/.test(q)&&!onPhone&&next==='patrol'){
@@ -547,6 +658,7 @@ function send(raw:string){
   const matches=assignments(q)
   if(matches.length>1)return clarify('每张核查单只能指定一人，请选择 A 或 B。',['交给巡站 A 核查','交给巡站 B 核查'])
   assignedHint.value=matches[0]||''
+  dispatchRequest.value=q
   dispatchMode.value=true
  }
 
@@ -555,7 +667,8 @@ function send(raw:string){
  const requested=known[0]||(/这台|该设备|这一台|它的/.test(q)?device.value:undefined)
  const chosen=command.metric==='powerKw'&&requested&&['PV','METER'].includes(requested.kind)?preferred(requested.kind):command.metric
  let code=requested?.code||s.code,day=s.day,field=chosen||metric.value,pos:number|undefined
- const explicit=q.replace(/(\d{4})年(\d{1,2})月(\d{1,2})日/g,(_,y,m,d)=>y+'-'+m.padStart(2,'0')+'-'+d.padStart(2,'0')).match(/\d{4}-\d{2}-\d{2}/)?.[0]
+ const explicit=questionDay(q,s.baseDay)
+ if(!explicit&&/\d月\d|\d{4}年|[一二三四五六七八九十]+月.+[日号]/.test(q))return clarify('请核对完整日期，例如 2026-08-21。',[],true)
  const yesterday=next!=='compare'&&/前天|昨天|前一日|昨日|上一天/.test(q)
  if(explicit){
   const ms=Date.parse(explicit)
@@ -563,7 +676,7 @@ function send(raw:string){
   if(explicit>s.baseDay)return clarify('该日期超出回放范围，暂无预测数据。',['回放日的功率'])
   day=explicit
  }else if(yesterday)day=datePlus(s.baseDay,/前天/.test(q)?-2:-1)
- else if(/今天|当天|当日|回放日/.test(q))day=s.baseDay
+ else if(/今天|当天|当日|回放日|最新|刚刚/.test(q))day=s.baseDay
  if(next==='brief'&&!yesterday&&!explicit&&!requested){code='';day=s.baseDay}
  if(next==='alarm'||/告警|温度|高温/.test(q)&&next==='records'){
    scope.value=requested?.code||(/这台|这一台|该设备|它的|只看/.test(q)?s.code:'')
@@ -598,7 +711,7 @@ function send(raw:string){
  if(parsed.points.length>1&&dispatchMode.value)return clarify('一张工单只能核对一个时刻，请先选择。',parsed.points.map(i=>code+' '+time(i)+' 的功率'))
  screen.value=next
  if(next==='alarm'&&alert.value){day=siteDate(alert.value.openedMs);pos=Math.floor((alert.value.openedMs-s.start)/step)%96;if(pos<0)pos+=96}
- if(/当时|那一刻|同一时刻|同一时间|这时候|此时|同时刻/.test(q)&&!at)pos=pointer.value
+ if(samplingWindow(q)&&!at)pos=pointer.value
  if(day!==s.day||code!==s.code||next==='compare'||next==='brief'&&!!task.value)void load(day,code,code===s.code||chosen||requested||['alarm','trade','records','patrol','compare'].includes(next)?field:undefined,pos??(code===s.code&&day!==s.day||next==='compare'?pointer.value:undefined))
  else {
    if(field!==metric.value)chooseMetric(field)
@@ -607,10 +720,30 @@ function send(raw:string){
  }
  remember()
 }
-function singleStation(station:Site){
- const q=/告警|报警/.test(question.value)?'告警依据':/温度/.test(question.value)?'温度变化':'设备功率'
- if(station.id===props.site.id){send(q);return}
- question.value=q;route('switch',station.id)
+async function singleStation(station:Site){
+ const s=data.value,results=stationResults.value,q=question.value
+ if(!s||props.offline||!demo.value||simul.value){results[station.id]='请联网并切回原始回放。';return}
+ const alarms=/告警|报警/.test(q),at=timePoints(q)
+ const metricName=intent(q).metric||'powerKw'
+ if(!alarms&&(at.issue||at.points.length>1||/发电量|结算|电费|收益/.test(q))){
+  results[station.id]='目前可逐站核对当前告警或单点读数。请指定同一时刻和指标。';return
+ }
+ const day=questionDay(q,s.baseDay)||(/昨天|昨日/.test(q)?datePlus(s.baseDay,-1):s.day)
+ const pos=at.points[0]??pointer.value
+ results[station.id]='正在读取…'
+ try{
+  const res=await fetch('/shift/'+station.id+(alarms?'':'?day='+encodeURIComponent(day)),{headers:auth,cache:'no-store',signal:AbortSignal.timeout(10000)})
+  if(!res.ok)throw Error()
+  const row:Snapshot=await res.json()
+  if(row.id!==station.id||props.offline)throw Error()
+  if(alarms){
+   results[station.id]='共 '+row.total+' 条 · 未恢复 '+row.active+' 条 · 待确认 '+row.pending+' 条'
+   return
+  }
+  const list=row.ess?row.storage:row.rows
+  const value=list.find(v=>v.ts===row.start+pos*step)?.[metricName]
+  results[station.id]=row.day+' '+wall(row.start+pos*step,station.zone).slice(11)+' '+station.zone+' · '+(row.ess||row.code||'无设备')+' · '+kinds[metricName][0]+' '+(value==null?'缺测':num(value)+' '+kinds[metricName][1])
+ }catch{results[station.id]='未取得本站记录，点站名重试。'}
 }
 function inspectTask(t:Task){
  if(blocked.value)return
@@ -706,7 +839,8 @@ function startAction(type:Action){
   return
  }
  if(type==='dispatch'&&(!s.code||current.value==null)){info.value='请选有读数的时点，缺测核查请在说明中注明范围。';return}
- owner.value=task.value?.assigned||'';deadline.value=type==='reschedule'&&task.value?.due?wall(Date.parse(task.value.due),Intl.DateTimeFormat().resolvedOptions().timeZone).replace(' ','T'):'';pinReview.value=false
+ owner.value=task.value?.assigned||'';deadline.value=type==='reschedule'&&task.value?.due?wall(Date.parse(task.value.due),Intl.DateTimeFormat().resolvedOptions().timeZone).replace(' ','T'):'' ;pinReview.value=false
+ if(type==='reschedule'&&changedDeadline.value)deadline.value=changedDeadline.value
  lead.value=task.value?.lead??15;reading.value=null;measured.value=wall(Date.now(),Intl.DateTimeFormat().resolvedOptions().timeZone).replace(' ','T')
  assignee.value=type==='reassign'?(task.value?.assigned==='a'?'b':'a'):assignedHint.value
  action.value=type;staged.value=s;retest.value=!!task.value?.report?.measuredAt
@@ -719,6 +853,8 @@ function startAction(type:Action){
  return:'',cancel:'',reassign:'',resolve:'',reschedule:'调整跟进安排。'
  }
  if(type==='handover'&&savedReport.value&&(reportSource.value!==s.signature||reportVersion.value!==s.book.session+':'+s.book.rev))pinReview.value=true
+ if(type==='dispatch'&&dispatchRequest.value)initial.dispatch+='\n值班原话 · '+dispatchRequest.value
+ if(type==='close'&&requiresReason(task.value))initial.close=''
  draft.value=initialDraft=initial[type]
  void nextTick(()=>dialog.value?.showModal())
 }
@@ -742,7 +878,7 @@ onMounted(()=>window.addEventListener('beforeunload',protectExit))
 onBeforeUnmount(()=>window.removeEventListener('beforeunload',protectExit))
 async function submit(){
  const s=staged.value,type=action.value
- if(!type||!s||sending.value||!confirmed.value||!writeable.value||obsolete||type!=='handover'&&!draft.value.trim()||type==='check'&&(!outcome.value||!!measurementIssue.value))return
+ if(missingReason.value||!type||!s||sending.value||!confirmed.value||!writeable.value||obsolete||type!=='handover'&&!draft.value.trim()||type==='check'&&(!outcome.value||!!measurementIssue.value))return
  if(mask(draft.value)!==draft.value){confirmed.value=false;submitError.value='请先遮盖联系方式。';return}
  sending.value=true;submitError.value=''
  try{
@@ -786,7 +922,7 @@ const nextAction=computed<Action|undefined>(()=>{
  if(task.value?.stage==='checked'&&!onPhone)return 'close'
 })
 const verbs={reschedule:'调整跟进',resolve:'填写解决依据',cancel:'撤回核查',return:'退回补充',reassign:'改派核查',dispatch:'派发手机核查',check:'回传现场记录',close:'复核巡站回执',handover:'核对并保存交班'}
-const mobileLink=computed(()=>'/mobile/?duty=4#station='+props.site.id+'&tab=shift')
+const mobileLink=computed(()=>'/mobile/?duty=5#station='+props.site.id+'&tab=shift')
 const summaryTools=computed<Tool[]>(()=>onPhone?['overview','incidents','market']:['overview','devices','incidents','market','activity'])
 const toolLabel=(tool:Tool)=>onPhone&&tool==='overview'?'设备快照':onPhone&&tool==='market'?'只读交易':tools[tool]
 const canAct=computed(()=>!!nextAction.value&&writeable.value&&(!onPhone?props.actor.role==='operator':true))
@@ -827,33 +963,60 @@ const rowRange=computed(()=>Array.from({length:12},(_,i)=>page.value*12+i))
     <div v-if="question&&question!=='首页'" class="sh-request"><button @click="send('首页')" class="sh-link"><ArrowLeft :size="15"/>本班</button><span>{{question}}</span></div>
     <div aria-live="polite" class="sh-answer">
      <h1>{{ title }}</h1>
+     <b class="sh-due" :class="{past:expired(task)}" v-if="questionStatus&&task?.stage==='follow'&&!notice">{{dueLabel(task)}}</b>
      <p v-if="!(onPhone&&task&&questionStatus&&guidance.length>46&&!notice)" >{{guidance}}</p>
      <template v-else>
       <p class="sh-short">{{guidance.slice(0,36)}}…</p>
       <details class="sh-full"><summary>完整要求</summary><p>{{guidance}}</p></details>
      </template>
-     <div class="sh-actions" v-if="notice&&stationChoices.length"><button v-for="target in stationChoices" :key="target.id" class="sh-btn" @click="singleStation(target)">查看 #{{target.id}} · {{target.name}}</button></div>
+     <div v-if="detailFilter" class="sh-story">
+      <details v-for="e in [...timeline].reverse()" :key="e.id">
+       <summary>{{wall(e.at,site.zone)}} · {{actionName[e.type]}} · {{team[e.profile||'desk']}}{{e.assignee?' → '+team[e.assignee]:''}}</summary><p>{{mask(e.text)}}</p>
+      </details>
+     </div>
+     <div v-if="viewingReports&&!notice" class="sh-story">
+      <label>交班人 <select v-model="handoverFilter"><option value="">全部可见身份</option><option value="desk">控制台</option><option v-if="!onPhone||profile==='a'" value="a">巡站 A</option><option v-if="!onPhone||profile==='b'" value="b">巡站 B</option></select></label>
+      <details v-for="e in handoverList" :key="e.id">
+       <summary>{{wall(e.at,site.zone)}} · {{team[e.profile||'desk']}} · 已保存 #{{e.id}}</summary><p>{{mask(e.text)}}</p>
+      </details>
+      <details v-if="savedReport&&(!handoverFilter||handoverFilter===profile)"><summary>当前草稿 · {{savedAt}}</summary><p>{{mask(savedReport)}}</p></details>
+      <button class="sh-btn" @click="send('生成交班记录')">{{savedReport?'续写草稿':'起草交班'}}</button>
+     </div>
+     <div class="sh-actions" v-if="paidBreakdown&&!notice">
+      <button class="sh-btn" @click="route('market')">核对账单明细</button>
+      <button class="sh-btn" v-if="!onPhone" @click="route('activity')">查看操作时间线</button>
+     </div>
+     <button class="sh-link" v-if="onPhone&&notice&&/延期|撤回/.test(notice)" @click="copyText(mask(question))">复制申请说明</button>
+     <div v-if="notice&&stationChoices.length" class="sh-story">
+      <div class="sh-row" v-for="target in stationChoices" :key="target.id">
+       <button class="sh-btn" @click="singleStation(target)">查看 #{{target.id}} · {{target.name}}</button>
+       <span role="status">{{stationResults[target.id]}}</span>
+      </div>
+     </div>
      <div class="sh-actions" v-if="notice"><button v-for="q in suggestions" :key="q" class="sh-btn" @click="send(q)">{{q}}</button><button class="sh-link" @click="send('首页')">回到当班</button></div>
      <div class="sh-actions" v-if="screen==='actions'&&pendingTool">
       <button v-if="!onPhone||summaryTools.includes(pendingTool)||jumpStation" class="sh-btn sh-primary" :disabled="blocked" @click="route(pendingTool,jumpStation?.id)">{{jumpStation?'切换到 '+jumpStation.name:'打开'+toolLabel(pendingTool)}} <ArrowRight :size="15"/></button>
       <p v-else>此操作仅在控制台提供。</p>
      </div>
     </div>
-    <div class="sh-actions sh-lead" v-if="!notice&&reassignTo&&task?.stage==='open'&&sameTask">
+    <div class="sh-actions sh-lead" v-if="pendingIntent&&!notice&&sameTask&&task">
+     <button class="sh-btn sh-primary" :disabled="!writeable" @click="startAction(pendingIntent)">核对{{pendingIntent==='cancel'?'撤回':'延期'}} · #{{task.id}}</button>
+    </div>
+    <div class="sh-actions sh-lead" v-else-if="!notice&&reassignTo&&task?.stage==='open'&&sameTask">
      <button class="sh-btn sh-primary" :disabled="!writeable" @click="startAction('reassign')">核对改派 · #{{task.id}} → {{team[reassignTo]}}</button>
     </div>
     <div class="sh-actions sh-lead" v-else-if="dispatchMode&&!notice&&!onPhone">
-     <button class="sh-btn sh-primary" :disabled="!writeable" @click="startAction('dispatch')">核对派单 · {{data.code}} {{assignedHint?team[assignedHint]:''}}</button>
+     <button class="sh-btn sh-primary" :disabled="!writeable||current==null" @click="startAction('dispatch')">核对派单 · {{data.code}} {{assignedHint?team[assignedHint]:''}}</button>
     </div>
     <div class="sh-actions sh-lead" v-else-if="!notice&&questionStatus&&canAct&&nextAction&&nextAction!=='dispatch'&&task">
-     <button class="sh-btn sh-primary" @click="startAction(nextAction==='resolve'?'reschedule':nextAction)"><ClipboardCheck :size="17"/>{{sameTask?(task.stage==='follow'?(onPhone?'补交复测':'调整跟进'):verbs[nextAction]):'定位原单'}} · #{{task.id}} {{task.code}}</button>
+     <button class="sh-btn sh-primary" @click="startAction(nextAction==='resolve'?'reschedule':nextAction)"><ClipboardCheck :size="17"/>{{sameTask?(task.stage==='follow'?(onPhone?'补交复测':'调整跟进'):verbs[nextAction]):'定位原单'}} · #{{task.id}}<span class="sh-device">{{task.code}}</span></button>
      <small>{{basis}}</small>
     </div>
     <div v-else-if="!notice&&screen==='brief'&&alert&&!simul&&!(task&&onPhone)" class="sh-actions sh-lead">
       <button class="sh-btn sh-primary" @click="send('告警依据')">核对 {{alert.deviceCode}} 告警 <ArrowRight :size="16"/></button>
       <button v-if="!onPhone" class="sh-link" @click="send('派发现场核查')">准备巡站核查</button>
     </div>
-    <div v-else-if="!notice&&screen==='alarm'&&alert" class="sh-actions sh-lead">
+    <div v-else-if="!notice&&!readOnlyQuery&&screen==='alarm'&&alert" class="sh-actions sh-lead">
       <button class="sh-btn" @click="send('原始记录')">核对相邻采样</button>
       <button v-if="!onPhone" :disabled="!writeable" class="sh-btn sh-primary" @click="startAction('dispatch')">派发现场核查</button>
     </div>
@@ -882,7 +1045,7 @@ const rowRange=computed(()=>Array.from({length:12},(_,i)=>page.value*12+i))
     <div class="sh-row"><h2><ListChecks :size="19"/>当班清单</h2><span class="sh-pale">{{queueText}}</span></div>
     <div class="sh-work">
      <button v-if="data.pending||data.active" @click="send('告警依据')" :disabled="blocked"><Bell :size="17"/><span><b>{{data.pending?'核对告警':'跟踪未恢复告警'}}</b><small>{{data.active}} 条未恢复 · {{data.pending}} 条待确认</small></span><ChevronRight :size="16"/></button>
-     <button v-for="t in sortedWork" :key="t.id" :aria-pressed="task?.id===t.id" :disabled="blocked" @click="inspectTask(t)"><ClipboardCheck :size="17"/><span><b>{{stages[t.stage]}} · {{team[t.assigned]}}</b><small>{{detail(t)}}</small><small v-if="t.due">{{t.owner}} · {{dueText(t.due)}} 前复测 · 提前 {{t.lead??15}} 分钟提醒</small></span><ChevronRight :size="16"/></button>
+     <button v-for="t in sortedWork" :key="t.id" :aria-pressed="task?.id===t.id" :disabled="blocked" @click="inspectTask(t)"><ClipboardCheck :size="17"/><span><b>{{stages[t.stage]}} · {{team[t.assigned]}}</b><small>{{detail(t)}}</small><small v-if="t.due" :class="{past:expired(t)}">{{dueLabel(t)}} · 提前 {{t.lead??15}} 分钟提醒</small></span><ChevronRight :size="16"/></button>
      <button v-for="r in upcoming" :key="r.title+r.next" @click="planner?.open()"><CalendarClock :size="17"/><span><b>自动计划 · {{r.title}}</b><small>下次 {{wall(r.next,site.zone)}} · {{site.zone}}</small></span><ChevronRight :size="16"/></button>
      <button v-if="!howMany&&!data.active" @click="send('生成交班记录')"><FileText :size="17"/><span><b>暂无待办</b><small>核对本班摘要</small></span><ChevronRight :size="16"/></button>
     </div>
@@ -979,7 +1142,7 @@ const rowRange=computed(()=>Array.from({length:12},(_,i)=>page.value*12+i))
       </template>
       <p v-else>{{onPhone?'当前站暂无派发任务。可以查看设备读数和告警，等待控制台派发。':'将 '+(data.code||'本站')+' 的采样和待核实问题发送到巡站端。'}}</p>
       <div class="sh-actions">
-       <button v-if="!onPhone" class="sh-btn sh-primary" @click="startAction('dispatch')" :disabled="!writeable||!data.code"><Send :size="16"/>{{tasks.length?'另派核查':'派发手机核查'}}</button>
+       <button v-if="!onPhone" class="sh-btn sh-primary" @click="startAction('dispatch')" v-show="!readOnlyQuery" :disabled="!writeable||!data.code||current==null"><Send :size="16"/>{{tasks.length?'另派核查':'派发手机核查'}}</button>
        <button v-if="nextAction&&nextAction!=='dispatch'&&!questionStatus" class="sh-btn sh-primary" @click="startAction(nextAction)" :disabled="!canAct">{{sameTask?verbs[nextAction]:'返回任务设备并核查'}}</button>
        <template v-if="task&&!onPhone&&writeable">
         <button v-if="!sameTask&&!nextAction" class="sh-link" @click="inspectTask(task)">定位任务设备</button>
@@ -1011,7 +1174,7 @@ const rowRange=computed(()=>Array.from({length:12},(_,i)=>page.value*12+i))
     <details v-for="entry in book?.entries" :key="entry.id">
       <summary>#{{entry.id}} · {{entry.type==='resolve'?'值班代录解决':actionName[entry.type]}} · {{entry.code}} <small>{{logTime(entry.at)}}</small></summary>
       <small v-if="entry.snapshot">{{entry.profile?team[entry.profile]:''}} · {{entry.taskId?'核查 #'+entry.taskId+' · ':''}}依据版本 {{entry.snapshot.slice(0,10)}}</small>
-      <p class="sh-report">{{entry.text}}</p>
+      <p class="sh-report">{{mask(entry.text)}}</p>
     </details>
     <p v-if="!book?.entries.length" class="sh-pale">派发、回传、复核和交班后显示在这里。仅保存在本机。</p>
    </div>
@@ -1028,11 +1191,15 @@ const rowRange=computed(()=>Array.from({length:12},(_,i)=>page.value*12+i))
    <template v-if="task&&!['dispatch','handover'].includes(action)">
     <p v-if="action==='check'&&task.reason" class="sh-warn">本次需补充 · {{task.reason}}</p>
     <details :open="action!=='check'||!task.reason" class="sh-review"><summary>原任务 {{basis}} · {{team[task.assigned]}}</summary>
-     <p>{{task.text}}</p><p v-if="task.report">{{task.report.text}}</p>
+     <p>{{mask(task.text)}}</p><p v-if="task.report">{{mask(task.report.text)}}</p>
+     <p class="sh-warn" v-if="action==='close'&&requiresReason(task)">原记录与现场复测的日期或时段可能不同。请核对测量条件，填写可比性及结单依据。证据不足可取消并退回补充。</p>
     </details>
     <p v-if="compareReadings(task)" class="sh-warn">{{compareReadings(task)}}</p>
     <label v-if="action==='return'" class="sh-agree"><input type="checkbox" :checked="retest||mustRetest" :disabled="mustRetest" @change="retest=!retest;confirmed=false"/>要求重新测量，必填时间和读数</label>
    </template>
+   <p v-if="action==='dispatch'&&dispatchRequest" class="sh-review">原始要求 · {{dispatchRequest}}</p>
+   <p v-if="action==='dispatch'&&/分钟|时限|截止|点前|小时|期限|前完成/.test(dispatchRequest)" class="sh-warn">首次派单将保留时限原文，不自动催办。请核实时间并另设提醒。</p>
+   <p v-if="action==='reschedule'&&task?.due" class="sh-review">原期限 {{dueText(task.due)}}</p>
    <label v-if="action==='dispatch'||action==='reassign'">接收人<select v-model="assignee" required @change="confirmed=false"><option value="" disabled>请选择接收人</option><option v-for="v in (['a','b'] as const)" :key="v" :value="v" :disabled="action==='reassign'&&task?.assigned===v">{{team[v]}}</option></select></label>
    <template v-if="action==='reschedule'||action==='close'&&task?.report?.result==='follow'">
     <p class="sh-warn">复核后进入待跟进清单，提交解决依据后才会结束。</p>
@@ -1053,12 +1220,12 @@ const rowRange=computed(()=>Array.from({length:12},(_,i)=>page.value*12+i))
    </template>
    <p>{{action==='handover'?'保存后同站两端可查看。':'只更新本次演示的现场核查记录，不会确认告警。'}}</p>
    <label v-if="action==='check'">核对结果<select required v-model="outcome" :disabled="sending" @change="confirmed=false"><option value="">请选择</option><option value="match">已核对记录</option><option value="follow">需继续跟进</option></select></label>
-   <label>{{action==='dispatch'?'核查要求':action==='handover'?'人工补充（选填）':action==='resolve'?'解决依据':['reassign','return','cancel'].includes(action)?'原因':'核查说明'}}
+   <label>{{action==='close'&&requiresReason(task)?'复测条件与结单依据':action==='dispatch'?'核查要求':action==='handover'?'人工补充（选填）':action==='resolve'?'解决依据':['reassign','return','cancel'].includes(action)?'原因':'核查说明'}}
     <textarea :rows="action==='handover'?8:4" :maxlength="action==='handover'?36000:1200" :required="action!=='handover'" v-model="draft" @input="confirmed=false" :disabled="sending" placeholder="请填写本次核查的实际观察"></textarea>
    </label>
    <p class="sh-pale">提交后本站团队可见，请勿填写联系方式。</p>
    <div class="sh-warn" v-if="mask(draft)!==draft">检测到联系方式。<button type="button" class="sh-btn" @click="draft=mask(draft);confirmed=false;submitError=''">一键遮盖</button></div>
-   <label class="sh-agree"><input type="checkbox" v-model="confirmed" :disabled="sending||action!=='handover'&&!draft.trim()||action==='check'&&(!outcome||!!measurementIssue||task&&shouldMeasure(task)&&!measured)||mask(draft)!==draft||action==='dispatch'&&!assignee"/>我已核对电站、设备和内容</label>
+   <label class="sh-agree"><input type="checkbox" v-model="confirmed" :disabled="missingReason||sending||action!=='handover'&&!draft.trim()||action==='check'&&(!outcome||!!measurementIssue||task&&shouldMeasure(task)&&!measured)||mask(draft)!==draft||action==='dispatch'&&!assignee"/>我已核对电站、设备和内容</label>
    <p v-if="submitError" class="sh-warn" role="alert">{{submitError}} <button type="button" class="sh-btn" v-if="action==='check'" @click="copyText(mask(draft));submitError='请保留现场记录。'+info">复制我的记录</button></p>
    <p v-if="stale" role="alert">网络中断，保留当前输入。恢复后请重新核对。</p>
    <div class="sh-actions">
