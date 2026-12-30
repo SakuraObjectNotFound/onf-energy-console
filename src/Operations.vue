@@ -5,6 +5,9 @@
 
 <script setup lang="ts">
 import {computed,nextTick,onMounted,onBeforeUnmount,ref,shallowRef,watch} from 'vue'
+import {mask} from './shift/planner'
+const deskLabel='〔值班控制台 · 演示〕'
+const noteLimit=300-deskLabel.length
 import {Plus,Search,ArrowUpRight,Upload} from 'lucide-vue-next'
 import {activeIncident,ageLabel,api,ApiError,readApi,message,num,stamp,ruleName,unitName,type Device,type Sample,type Incident,type Audit,type Station} from './api'
 import {alarmHint,alarmQuery,inputError,parseReceipt,readingText,recoveryChanged,sampleRow,type AlarmSearch,type BatchReceipt,kinds,ledgerPage,type LedgerState,prepareUpload,receiptText,rowSelection,searchKey,type UploadPreview} from './operations'
@@ -322,7 +325,9 @@ function allowLeave(){
   finish(false)
   return true
 }
-defineExpose({allowLeave})
+defineExpose({allowLeave,reviewAlert:(incident:Incident)=>{
+  if(props.tab==='incidents'&&props.writable&&!props.offline&&props.incidents.includes(incident)&&!incident.ackMs)show('ack',incident)
+}})
 const exitMessage=computed(()=>{
   if(mode.value==='upload'&&batchUncertain.value)return '批号 '+batchId.value+' 可能已写入。本站会话保留批号，可稍后回查。离开会清除原文。'
   if(mode.value==='new'&&verifyingDevice.value)return '登记结果待核实，离开会清除本次填写的信息。'
@@ -462,7 +467,7 @@ async function submit(explicit=false){
     if(title)return invalidField('name',title)
   }
   if(mode.value==='ack'){
-    const reason=inputError(note.value,'处置记录',300)
+    const reason=mask(note.value)!==note.value?'请先遮盖联系方式。':inputError(note.value,'处置记录',noteLimit)
     if(reason)return invalidField('note',reason)
   }
   pending.value=true
@@ -486,7 +491,7 @@ async function submit(explicit=false){
       if(recoveryChanged(item,current)){reviewState(current);return}
       if(!props.writable)return
       sendingAck=true
-      await api(url+'/ack','POST',{note:note.value.trim(),expectedRecoveredMs:item.recoveredMs??0})
+      await api(url+'/ack','POST',{note:deskLabel+note.value.trim(),expectedRecoveredMs:item.recoveredMs??0})
     }
     if(mode.value==='upload'){
       if(sample.value)return
@@ -891,7 +896,7 @@ onBeforeUnmount(()=>{
       <small class="muted" v-else-if="!record?.recoveredMs">确认后保留原告警，恢复由遥测状态决定。</small>
       <template v-if="conflict">
         <p v-if="!record?.ackMs" role="alert">处置结果待核实，已保留草稿。</p>
-        <p v-else role="status">{{record.note===note.trim()?'已保存的处置与草稿一致，无需重复提交。':'已保存的处置与草稿不同，首次处置已保留。'}}</p>
+        <p v-else role="status">{{record.note===deskLabel+note.trim()?'已保存的处置与草稿一致，无需重复提交。':'已保存的处置与草稿不同，首次处置已保留。'}}</p>
         <div v-if="record?.ackMs" class="context" role="status">
           <b>{{record.ackBy}} 于 {{when(record.ackMs)}} 确认</b>
           <p>{{record.note}}</p>
@@ -902,8 +907,9 @@ onBeforeUnmount(()=>{
         <p v-else role="status">正在查看最新处置…</p>
       </template>
       <label>{{conflict?'我的草稿':'处置记录'}}<textarea v-model="note" ref="noteInput" :readonly="conflict||pending" name="note" rows="4" required></textarea>
-        <small v-if="fieldError==='note'||note.length>300" role="alert">{{fieldError==='note'?editorError:inputError(note,'处置记录',300)}}</small>
-        <small v-else class="muted">{{note.length}} / 300 字</small>
+        <p v-if="mask(note)!==note">团队可见。<button type="button" @click="note=mask(note)">遮盖联系方式</button></p>
+        <small v-if="fieldError==='note'||note.length>noteLimit" role="alert">{{fieldError==='note'?editorError:inputError(note,'处置记录',noteLimit)}}</small>
+        <small v-else class="muted">{{note.length}} / {{noteLimit}} 字 {{deskLabel}}</small>
       </label>
       <small v-if="copyStatus" role="status">{{copyStatus}}</small>
     </template>

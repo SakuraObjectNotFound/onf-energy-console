@@ -5,6 +5,11 @@
 
 <script setup lang="ts">
 import AboutProject from './AboutProject.vue'
+import StationNews from './shift/StationNews.vue'
+import ShiftDesk from './shift/ShiftDesk.vue'
+import {clearQuestions} from './shift/planner'
+import { Sparkles } from 'lucide-vue-next'
+import type { Jump } from './shift/analysis'
 import { author, license } from '../package.json'
 
 import {computed,defineAsyncComponent,nextTick,onMounted,onUnmounted,ref,shallowRef} from 'vue'
@@ -14,14 +19,17 @@ import Overview from './Overview.vue'
 import Operations from './Operations.vue'
 import type { LedgerState } from './operations'
 const about = ref<InstanceType<typeof AboutProject>>()
+const shiftDesk=ref<InstanceType<typeof ShiftDesk>>()
 const Market=defineAsyncComponent(()=>import('./Market.vue'))
+const dutyAvailable=!!document.querySelector('meta[name="onf-duty"]')
 const nav=[
+  {id:'shift',title:'AI 值班',icon:Sparkles},
   {id:'overview',title:'电站总览',icon:LayoutDashboard},
   {id:'devices',title:'设备台账',icon:Box},
   {id:'incidents',title:'告警中心',icon:Bell},
   {id:'market',title:'交易工作台',icon:ChartNoAxesCombined},
   {id:'activity',title:'操作审计',icon:ScrollText}
-]
+].filter(item=>dutyAvailable||item.id!=='shift')
 const patrol=ref(false)
 async function findPatrol(){
   try {
@@ -41,6 +49,7 @@ function connection(){
 const ledger=new Map<number,LedgerState>()
 const operations=ref<InstanceType<typeof Operations>>()
 function allowLeave(){
+  if(shiftDesk.value?.editing())return false
   if(marketSubmitting.value){
     window.alert(marketSubmitting.value+'。请等本次操作完成后再离开。')
     return false
@@ -54,9 +63,10 @@ function switchSite(e:Event){
   else input.value=String(site.value?.id??'')
 }
 const route=()=>new URLSearchParams(location.hash.slice(1))
-const active=ref('overview'),title=computed(()=>nav.find(item=>item.id===active.value)?.title)
+const active=ref('shift'),title=computed(()=>nav.find(item=>item.id===active.value)?.title)
 const selected=ref(''),user=ref<Identity>(),stations=ref<Station[]>([]),site=ref<Station>()
-const writable=computed(()=>user.value?.role==='operator'&&!offline.value)
+const patrolBill=new URLSearchParams(location.hash.slice(1)).get('readonly')==='1'
+const writable=computed(()=>user.value?.role==='operator'&&!offline.value&&!patrolBill)
 const devices=shallowRef<Device[]>([]),incidents=shallowRef<Incident[]>([])
 type IncidentCounts={total:number;active:number;pending:number}
 const incidentCounts=ref<IncidentCounts>()
@@ -175,6 +185,7 @@ function jump(id:string,code=''){
   syncRoute()
 }
 function navigate(id:string,code='',station=site.value?.id){
+  if(patrolBill&&id!=='market')return
   const r=new URLSearchParams({view:id})
   if(station)r.set('station',String(station))
   if(code)r.set('device',code)
@@ -192,6 +203,21 @@ function navigate(id:string,code='',station=site.value?.id){
   active.value=id;selected.value=code;at.value=undefined;field.value=''
   marketDate.value='';marketVersion.value='';readOnlyMarket.value=false
   syncRoute()
+}
+async function fromShift(q:Jump){
+  if(!site.value||busy.value||offline.value||!allowLeave())return
+  if(q.tool==='switch'){navigate('shift','',q.site);return}
+  if(q.tool==='create'){openStation();return}
+  if(q.tool==='ack'){
+    const row=incidents.value.find(i=>i.id===q.alert&&i.deviceCode===q.code&&!i.ackMs)
+    navigate('incidents')
+    await nextTick()
+    if(row&&writable.value)operations.value?.reviewAlert(row)
+    return
+  }
+  navigate(q.tool,q.tool==='overview'?q.code:'')
+  if(q.tool==='overview'){field.value=q.metric||'';at.value=q.at;syncRoute()}
+  if(q.tool==='market'){marketDate.value=q.day||'';syncRoute()}
 }
 function go(id:string,code=''){
   if(invalid.value||busy.value||offline.value)return
@@ -234,13 +260,13 @@ async function load(keep=false) {
     synced.value=new Date().toLocaleString('zh-CN',{hour12:false})
     user.value=me;authNeeded.value=false;stations.value=options;site.value=s
     devices.value=ds;incidents.value=ns
-    active.value=nav.find(o=>o.id===params.get('view'))?.id??'overview'
+    active.value=patrolBill?'market':nav.find(o=>o.id===params.get('view'))?.id??(me.demo&&dutyAvailable?'shift':'overview')
     selected.value=active.value==='overview'?params.get('device')||'':''
     at.value=selected.value&&params.has('at')?Number(params.get('at')):undefined
     field.value=selected.value?params.get('metric')||'':''
     marketVersion.value=active.value==='market'?params.get('version')||'':''
     marketDate.value=active.value==='market'?params.get('date')||'':''
-    readOnlyMarket.value=active.value==='market'&&params.get('readonly')==='1'
+    readOnlyMarket.value=active.value==='market'&&(patrolBill||params.get('readonly')==='1')
     if(!s&&params.has('station'))invalid.value='station'
     else if(params.has('device')&&!ds.some(d=>d.code===params.get('device')))invalid.value='device'
     if(!invalid.value)syncRoute()
@@ -259,6 +285,7 @@ async function load(keep=false) {
 }
 function login(){authorize(credential.value);credential.value='';load()}
 function clearSession(){
+  clearQuestions()
   ledger.clear();resetStation();create.value?.close();stationInfo.value?.close()
   site.value=undefined;user.value=undefined;synced.value='';stale.value=false
   devices.value=[];stations.value=[];incidents.value=[];incidentCounts.value=undefined
@@ -396,7 +423,7 @@ onUnmounted(()=>{
       </button>
       <button class="mobile" @click="closeDrawer" aria-label="关闭导航"><X/></button>
     </div>
-    <nav aria-label="主导航">
+    <nav aria-label="主导航" v-if="!patrolBill">
       <template v-for="item in nav" :key="item.id">
         <small v-if="item.id==='overview'">运行监控</small>
         <small v-if="item.id==='market'">交易与管理</small>
@@ -405,7 +432,7 @@ onUnmounted(()=>{
           <b v-if="item.id==='incidents'&&pendingCount">{{pendingCount}}{{!incidentCounts&&incidents.length===500?'+':''}}</b>
         </a>
       </template>
-      <a v-if="patrol&&site&&!invalid&&!busy" :href="'/mobile/#station='+site.id" target="_blank" rel="noopener"><Smartphone :size="19"/>手机巡站 ↗</a>
+      <a v-if="patrol&&site&&!invalid&&!busy" :href="'/mobile/?duty=4#station='+site.id" target="_blank" rel="noopener"><Smartphone :size="19"/>手机巡站 ↗</a>
     </nav>
     <footer>
       <span><ShieldCheck :size="17"/> {{label}}　审核版</span>
@@ -417,7 +444,7 @@ onUnmounted(()=>{
   </aside>
   <div class="workspace" :inert="drawer">
     <header class="toolbar">
-      <button class="mobile" ref="navButton" aria-controls="sidebar" @click="openDrawer" aria-label="打开导航" :aria-expanded="drawer"><PanelLeft/></button>
+      <button class="mobile" v-if="!patrolBill" ref="navButton" aria-controls="sidebar" @click="openDrawer" aria-label="打开导航" :aria-expanded="drawer"><PanelLeft/></button>
       <div class="site-select" v-if="pendingSite" role="status">
         <b class="site-id">#{{pendingSite.id}}</b><span class="site-name">正在切换至 {{pendingSite.name}}</span>
       </div>
@@ -435,10 +462,12 @@ onUnmounted(()=>{
       <div class="spacer"></div>
       <span class="mode" v-if="user"><i></i>{{label}}</span>
       <button v-if="active!=='market'" class="iconbtn" aria-label="刷新数据" title="刷新数据" @click="reload" :disabled="busy"><RefreshCw :size="18"/></button>
-      <button class="iconbtn" aria-label="打开告警" @click="go('incidents')"><Bell :size="19"/></button>
+      <a v-if="patrolBill" :href="'/mobile/?duty=4#station='+site?.id+'&tab=market'">返回巡站</a>
+      <button v-else class="iconbtn" aria-label="打开告警" @click="go('incidents')"><Bell :size="19"/></button>
     </header>
     <main ref="main" tabindex="-1" id="main">
-      <div class="pagehead"><div><h1>{{title}}</h1>
+      <StationNews v-if="dutyAvailable&&site&&user?.demo&&!patrolBill&&active!=='shift'" :site="site.id" actor="desk" :offline="offline||busy" @enter="go('shift')"/>
+      <div v-if="active!=='shift'||!site||invalid" class="pagehead"><div><h1>{{title}}</h1>
         <p v-if="site&&!pendingSite" class="muted">{{validZone(site.zone)?site.zone:'时区不兼容，按 UTC 显示'}}　{{user?.demo?'演示回放':'站点时间'}}</p></div>
         <button v-if="site&&!invalid&&active==='overview'" class="btn primary" @click="go('market')"><ChartNoAxesCombined :size="18"/>交易工作台</button>
       </div>
@@ -466,13 +495,14 @@ onUnmounted(()=>{
         <button v-if="writable" class="btn primary" @click="openStation">新建电站</button>
       </div>
       <template v-else>
+        <ShiftDesk v-if="active==='shift'&&user" ref="shiftDesk" :key="'shift'+site.id" :site="site" :sites="stations" :actor="user" :offline="offline" :busy="busy" :sync="synced" :local="user.demo" @jump="fromShift" @refresh="reload"/>
         <!-- 仅在同站总览和台账间复用图表。 -->
         <KeepAlive v-if="active==='overview'||active==='devices'" :key="site.id">
           <Overview v-if="active==='overview'" :offline="offline" :refreshing="refreshing" @stale="stale=true" :at="at" :field="field" @metric="chooseMetric" @pick="chooseTime" :selected="selected" :demo="!!user?.demo" :station="site" :devices="devices" :incidents="incidents" :active-count="incidentCounts?.active" @jump="jump"/>
         </KeepAlive>
         <p class="readonly-note" v-if="readOnlyMarket" role="status">巡站账单 · 只读</p>
         <Market v-if="active==='market'" @submitting="marketSubmitting=$event" :initial-date="marketDate" :initial-version="marketVersion" @date="chooseDate" @dirty="marketDirty=$event" :station="site" :writable="user?.role==='operator'&&!readOnlyMarket" :offline="offline" :demo="!!user?.demo"/>
-        <Operations v-else-if="active!=='overview'" ref="operations" @reconnect="!busy&&load(true)" :offline="offline" :ledger="ledger" :key="active+':'+site.id" :tab="active" :station="site" :writable="writable||(!offline&&active==='incidents'&&user?.role==='inspector')" :devices="devices" :incidents="incidents" :incident-counts="incidentCounts" @change="reload" @view="c=>go('overview',c)"/>
+        <Operations v-else-if="active!=='overview'&&active!=='shift'" ref="operations" @reconnect="!busy&&load(true)" :offline="offline" :ledger="ledger" :key="active+':'+site.id" :tab="active" :station="site" :writable="writable||(!offline&&active==='incidents'&&user?.role==='inspector')" :devices="devices" :incidents="incidents" :incident-counts="incidentCounts" @change="reload" @view="c=>go('overview',c)"/>
       </template>
     </main>
   </div>
